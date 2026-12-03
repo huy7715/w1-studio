@@ -1,0 +1,60 @@
+---
+name: shorts-studio
+description: >-
+  Process a new raw video from E:\CAPCUT export\input into a finished YouTube Short
+  (edited mp4 + cover + upload text) in E:\CAPCUT export\output using the yt.ps1 pipeline
+  (FilmCraft + PhotoCraft). Use when the user says they put/pushed a video into the input
+  folder, asks to edit/process/export a video for YouTube, or asks to clean up a project.
+---
+
+# Shorts Studio workflow
+
+Entry point: `yt.ps1` in the workspace root. Read `README.md` for the folder layout and the
+`edit.json` reference. Template with a complete worked example: `templates/edit.template.json`.
+For raw CLI details see the `craft-cli` skill.
+
+## Process a new video
+
+1. `.\yt.ps1 status` - find the new file in `input\`.
+2. `.\yt.ps1 new "<file>" -Name <short-slug>` - creates `E:\CAPCUT export\projects\<slug>\`
+   with `edit.json` (template values + `_source` info: size, fps, frames).
+3. Find the story: `.\yt.ps1 review <slug>` renders a labelled contact sheet
+   (`projects\<slug>\review\source_*.jpg`, labels = source frame + seconds). View it, then zoom in
+   with `-From a -To b -Every 0.25` around kills / key moments. Read the kill feed and
+   announcer banners to locate each event precisely.
+4. Rewrite `edit.json` for this video (keep the schema):
+   - `clips`: hook clip first (the payoff, ~3 s), then the build-up. `src` = source frame,
+     `start` = timeline frame; clips must not overlap and `src + length <= _source.frames`.
+   - `layout`: the default crops assume a 720x1280 League stream layout with facecam bottom-left.
+     For other layouts render a source frame (`-At`) and adjust, or set `cam.enabled: false`.
+   - `headlines`, `counter.steps`, `sfx`, `voiceover.lines` (short Vietnamese lines, `maxSeconds`),
+     `markers`, `cover` (`frameSeconds` at the best moment, `plateCrop` in source pixels),
+     `youtube` title/description/tags, `labels.top` (champion / mode). Remove `_status`.
+   - **Mandatory Champion / Agent Splash Art on Cover**: ALWAYS download/save the featured champion's official splash art (e.g., Riot Data Dragon `https://ddragon.leagueoflegends.com/cdn/img/champion/splash/<ChampId>_<skinId>.jpg` for LoL, or official Agent key art for Valorant) to `projects\<slug>\art.jpg`, set `"art": "art.jpg"` and `"artFocus": [x, y]` in `edit.json -> cover`, and visually inspect `cover.jpg` so the champion's face/upper body sits cleanly in the top half above the headline instead of a blurry gameplay background.
+5. **Visual Storyboard Gate (Mandatory before rendering)**: Run `.\yt.ps1 storyboard <slug>` to generate `projects\<slug>\review\storyboard.jpg` + `storyboard.md` (1 frame per clip + exact source timestamps + headlines + VO). Show it to the user for quick approval BEFORE running `build -Remotion`.
+6. `.\yt.ps1 build <slug> -Remotion` - sound -> cover -> Whisper captions -> single-bundle segment-cached Remotion render -> export.
+7. Verify: check final audio loudness (`ffmpeg -af volumedetect`) and spot-check key sync frames + `cover.jpg`.
+8. Report the files in `E:\CAPCUT export\output\<slug>\`.
+
+## Clean up after upload
+
+`.\yt.ps1 clean <slug> -Source` deletes the project working folder and the input video.
+Never delete `output\` folders or `tools\` unless the user asks.
+
+## Rules
+
+- **Max 180s (3 Minutes — YouTube Shorts Limit) & Zero Dead Frames for Long VOD Shorts (LoL / Valorant / etc.)**: Keep Shorts from long match VODs **at or under 180 seconds (3 minutes)** — the maximum duration YouTube recognizes as a Short (vertical or square). NEVER include dead walking, recalling, shopping, or off-screen kills unless it's a meaningful power-spike moment (e.g., Kai'Sa item buy + skill evolution) — every clip should advance the story or action.
+- **Narrative Scriptwriting First (Hew-Style 4-Act Story Arc — NEVER Dry Kill-Counting)**:
+  - Do NOT write robotic play-by-play narration (*"Mạng đầu tiên, mạng thứ tư, áp sát tường..."*). Every long gameplay VOD (Summoner's Rift / Ranked / Valorant) — and any ARAM VOD with a clear conflict — MUST be written as a **first-person story (`tôi` / `anh em`)** targeting **90s–160s** (`<= 180s`):
+    1. **Act 1 — Relatable Pain / Personal Rivalry (0–20%)**: Open with a relatable frustration, matchup nightmare (e.g., melee vs ranged top, getting camped, enemy chatting trash), or exciting premise. Give memorable nicknames to yourself and the main "villain" on the enemy team.
+    2. **Act 2 — Struggle, Near-Misses & Comedy (20–70%)**: **Include funny fails, 1HP escapes, counter-ganks, or painful laning moments** — not just kills! Use brief `1.5–2s` scoreboard (`TAB`) or shop checks to show item/CS deficits and raise stakes. Use witty metaphors (chess openings like *"Gambit Xe"*, martial arts idioms, everyday humor) while keeping language YouTube-monetization safe (no Demonetization profanity).
+    3. **Act 3 — The Turning Point / Power Spike (70–80%)**: Highlight the exact item completion (2–3 core items) or broken ARAM Augment combo (*"Quân tử trả thù 15 phút chưa muộn — có 2 đồ rồi anh em!"*).
+    4. **Act 4 — Payback Climax & Mic-Drop Closer (80–100%)**: Show the decisive teamfight/outplay hunting down the main rival, ending on Nexus explosion + a punchy, cheeky closing line.
+  - Note: Also convert `clip.src` and `clip.length` using `sequence.fps` (default `30`), NOT `_source.fps` when source is 60fps.
+- **Mandatory Frame-by-Frame Script ↔ Visual Sync**: Before finalizing `edit.json`, always inspect every key story beat at **1-second precision** (`-Every 1`). Every spoken event in `voiceover.lines` (e.g., a teammate dying, an enemy chatting, a Double Kill, a Nexus explosion) MUST occur on-screen **simultaneously** with the words describing it — never show unrelated walking/farming footage while narrating a kill or death.
+- **Audio Loudness Target (Never Too Loud)**: Keep final exported loudness comfortable for YouTube Shorts (`mean_volume` around `-16 dB` to `-18 dB`, `max_volume` around `-2 dB` to `-4 dB`). Verify with `ffmpeg -af volumedetect` after export. Keep gameplay bed subtle (`~0.28`), VO clear (`~0.62`), and SFX crisp (`~0.45`).
+- **Incremental Segment Caching**: `render-remotion.cjs` automatically caches each clip segment by content hash in `projects\<name>\build\cache\` and stitches with `ffmpeg -c copy` so editing 1 segment only re-renders that segment instead of the whole video.
+- **Mandatory Champion / Agent Art on Cover**: NEVER leave a cover with only a blurry gameplay frame background when a champion/agent is featured. Always save the featured champion/agent splash art as `projects\<slug>\art.jpg` (matching the champion/skin played in the clip), set `cover.art: "art.jpg"` + `cover.artFocus`, and verify `cover.jpg` visually so the character is clearly visible and draws clicks.
+- **YouTube Title Formula (always apply in `youtube.txt`)**: Use `Từ khóa chính` (chủ thể/tướng/chủ đề) + 1 of 6 viral triggers: (1) Cảm xúc mạnh, (2) Câu hỏi (Tại sao / Làm sao), (3) Xu hướng/Trending, (4) Đánh vào nỗi đau/cảm xúc (Sến/Relatable), (5) Sốc/Bất ngờ, (6) Khuyết/Bỏ lửng tạo tò mò. Keep Shorts titles punchy (< 80 chars) with `#shorts`.
+- Keep all media, caches and exports on E: (`studio.config.json`); never write them to C:.
+- Don't touch `E:\CAPCUT export\CapCut Drafts`.

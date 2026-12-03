@@ -1,0 +1,86 @@
+{
+  "name": "example",
+  "title": "Kalista ARAM - Pentakill",
+  "source": "E:/CAPCUT export/input/example.mp4",
+  "sequence": { "width": 1080, "height": 1920, "fps": 30 },
+  "theme": {
+    "accent": "#6FF2C4",
+    "text": "#EDF8F5",
+    "muted": "#9CB6BD",
+    "highlight": "#FFD584",
+    "background": "#0A1620",
+    "font": "Arial"
+  },
+  "layout": {
+    "game": { "scale": 225, "position": [540, 850], "anchor": [303, 640], "crop": { "top": 34.33, "bottom": 34.35 } },
+    "cam": { "enabled": true, "scale": 188, "position": [302, 1497], "anchor": [638.5, 781.5], "crop": { "left": 77.5, "right": 0.14, "top": 57.42, "bottom": 35.31 } }
+  },
+  "clips": [
+    {
+      "start": 0, "src": 814, "length": 94, "x": 343, "gainDb": 6,
+      "keys": {
+        "scale": [[0, 249], [4, 281], [10, 261], [21, 249], [76, 249], [90, 287]],
+        "position": [[0, [540, 850]], [2, [559, 839]], [4, [525, 861]], [7, [548, 844]], [12, [540, 850]], [80, [540, 850]], [86, [529, 853]], [93, [540, 850]]],
+        "volume": [[0, -6], [79, -6], [93, -24]]
+      }
+    },
+    {
+      "start": 94, "src": 201, "length": 948, "x": 303, "gainDb": 10,
+      "keys": {
+        "anchor": [[94, [303, 640]], [268, [303, 640]], [303, [311, 640]], [365, [314, 640]], [485, [323, 640]], [589, [334, 640]], [689, [317, 640]], [800, [322, 640]], [941, [344, 640]], [980, [323, 640]]],
+        "scale": [[94, 247], [109, 225], [136, 225], [142, 247], [162, 225], [305, 225], [316, 246], [322, 243], [338, 225], [702, 225], [710, 252], [730, 225], [956, 225], [965, 248], [969, 242], [983, 225]],
+        "position": [[94, [540, 850]], [311, [540, 850]], [316, [551, 842]], [318, [533, 856]], [324, [540, 850]], [704, [540, 850]], [708, [551, 845]], [712, [531, 855]], [719, [540, 850]], [959, [540, 850]], [964, [555, 840]], [967, [530, 859]], [970, [545, 846]], [977, [540, 850]]],
+        "volume": [[94, -15], [98, 0], [263, 0], [271, -8], [350, -8], [367, 0], [756, 0], [765, -7.8], [813, -7.8], [829, 0], [1033, 0], [1041, -14]]
+      }
+    }
+  ],
+  "headlines": [
+    { "from": 0, "to": 94, "text": "QUÉT SẠCH RỒI…", "size": 71, "color": "highlight", "y": 249 },
+    { "from": 13, "to": 94, "text": "MẠNG THỨ 5 ĐÂU?", "size": 95, "color": "text", "y": 350, "alt": true, "tracking": -16, "pop": "soft" },
+    { "from": 94, "to": 125, "text": "20 GIÂY TRƯỚC", "size": 95, "color": "accent", "pop": "soft" },
+    { "from": 125, "to": 375, "text": "CỨ GĂM GIÁO.", "size": 99, "color": "text" },
+    { "from": 375, "to": 587, "text": "THÊM MỘT MŨI…", "size": 94, "color": "text" },
+    { "from": 587, "to": 709, "text": "CÒN MỘT MẠNG", "size": 99, "color": "text" },
+    { "from": 709, "to": 766, "text": "QUÉT SẠCH RỒI MÀ?", "size": 83, "color": "highlight", "pop": "soft" },
+    { "from": 766, "to": 964, "text": "Ơ, CÒN KÌA!", "size": 104, "color": "text" },
+    { "from": 964, "to": 1042, "text": "PENTAKILL!", "size": 125, "color": "highlight", "pop": "big" }
+  ],
+  "labels": { "top": "KALISTA  /  ARAM", "corner": "W1 PLAY" },
+  "counter": {
+    "label": "MẠNG HẠ GỤC",
+    "total": 5,
+    "steps": [[0, 94, 4], [94, 141, 0], [141, 375, 1], [375, 484, 2], [484, 587, 3], [587, 964, 4], [964, 1042, 5]]
+  },
+  "cta": { "text": "PHA NÀY MẤY ĐIỂM /10?", "from": 992 },
+  "sfx": [
+    { "sound": "hit", "at": 1 },
+    { "sound": "rewind", "at": 81 },
+    { "sound": "bonk", "at": 318 },
+    { "sound": "chime", "at": 485 },
+    { "sound": "bonk", "at": 711 },
+    { "sound": "finisher", "at": 965 }
+  ],
+  "voiceover": {
+    "voice": "Minh Quân",
+    "lines": [
+      { "name": "01 hook", "text": "Quét sạch rồi. Vậy mạng thứ năm đâu?", "at": 4, "maxSeconds": 2.75 },
+      { "name": "02 setup", "text": "Vừa hạ được một, ba đứa lao vào luôn!", "at": 270, "maxSeconds": 2.95 },
+      { "name": "03 twist", "text": "Ủa, còn một ông kìa!", "at": 765, "maxSeconds": 1.86 }
+    ]
+  },
+  "markers": [[0, "Hook"], [94, "Rewind"], [141, "First kill"], [375, "Double kill"], [484, "Triple kill"], [587, "Quadra kill"], [709, "Ace?"], [964, "Pentakill"]],
+  "cover": {
+    "frameSeconds": 36.07,
+    "plateCrop": [206, 437, 550, 609],
+    "art": "art.jpg",
+    "artFocus": [0.3, 0.3],
+    "kicker": "QUÉT SẠCH RỒI…",
+    "line1": "MẠNG THỨ 5",
+    "line2": "ĐÂU RỒI?"
+  },
+  "youtube": {
+    "title": "Mạng thứ 5 đâu rồi? Kalista ARAM Pentakill #shorts",
+    "description": "Quét sạch rồi mà vẫn còn một mạng… Pha pentakill Kalista ARAM.\n#lienminhhuyenthoai #aram #kalista #pentakill #shorts",
+    "tags": ["liên minh huyền thoại", "lmht", "aram", "kalista", "pentakill", "shorts"]
+  }
+}

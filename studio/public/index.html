@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>W1 Studio</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="logo">W1</span> Studio</div>
+    <div id="jobBar" class="jobbar hidden">
+      <span class="spinner"></span>
+      <span id="jobText">Working…</span>
+      <div class="progress"><div id="jobProgress"></div></div>
+      <button class="btn small ghost" id="jobLogBtn">Show details</button>
+      <button class="btn small danger" id="jobCancel">Stop</button>
+    </div>
+    <div class="top-actions">
+      <button class="btn ghost small" id="settingsBtn" title="Configure Gemini API key for AI Vision highlights"><span class="key-dot" id="keyDot"></span>⚙ API Key</button>
+      <button class="btn ghost small" id="helpBtn">How it works</button>
+    </div>
+  </header>
+
+  <div id="connectionStatus" class="connection-status hidden" role="status">Studio is offline. Start W1 Studio to reconnect. Your unsaved changes are still in this tab.</div>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <button class="btn primary block" id="newBtn">＋ New video</button>
+      <h3>Your projects</h3>
+      <div id="projectList" class="project-list"></div>
+      <div class="sidebar-foot">
+        <button class="btn ghost small block" id="openInput">Open input folder</button>
+      </div>
+    </aside>
+
+    <main id="main" class="main">
+      <div class="empty">
+        <h1>Welcome to W1 Studio 👋</h1>
+        <p>Turn a long gameplay video into a YouTube Short — no command line needed.</p>
+        <ol class="howto">
+          <li><b>New video</b> — paste a YouTube link or pick a file from your input folder.</li>
+          <li><b>Clips</b> — watch the source and pick the best moments.</li>
+          <li><b>Text &amp; voice</b> — add headlines and the voice-over script.</li>
+          <li><b>Preview</b> — check the storyboard so every line matches the action.</li>
+          <li><b>Make video</b> — one click renders the Short, cover and upload text.</li>
+        </ol>
+        <button class="btn primary" onclick="openNewDialog()">Start a new video</button>
+      </div>
+    </main>
+  </div>
+
+  <!-- New video dialog -->
+  <dialog id="newDialog" class="dialog">
+    <form method="dialog" id="newForm">
+      <h2>New video</h2>
+      <div class="tabs small" id="newTabs">
+        <button type="button" data-tab="youtube" class="active">From a YouTube link</button>
+        <button type="button" data-tab="file">From my input folder</button>
+      </div>
+      <div data-pane="youtube">
+        <label>YouTube link<input name="url" placeholder="https://www.youtube.com/watch?v=..." autocomplete="off"></label>
+        <label>Short name for the file <span class="hint">(optional, e.g. kaisa-pentakill)</span><input name="fname" autocomplete="off"></label>
+        <p class="hint">The video must be Public or Unlisted. It downloads in Full HD into your input folder, then you can create a project from it.</p>
+      </div>
+      <div data-pane="file" class="hidden">
+        <label>Video file<select name="video" id="videoSelect"></select></label>
+        <label>Project name <span class="hint">(optional)</span><input name="pname" autocomplete="off" placeholder="e.g. kaisa-teemo-short"></label>
+        <p class="hint">Tip: copy video files into the input folder, then click “Refresh”.</p>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="btn ghost" id="newRefresh">Refresh</button>
+        <span class="spacer"></span>
+        <button value="cancel" class="btn ghost">Cancel</button>
+        <button type="submit" value="ok" class="btn primary" id="newGo">Start</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Log drawer -->
+  <div id="logDrawer" class="drawer hidden">
+    <div class="drawer-head">
+      <b id="logTitle">Details</b>
+      <span class="spacer"></span>
+      <button class="btn small ghost" id="logCopy">Copy</button>
+      <button class="btn small ghost" id="logClose">Close</button>
+    </div>
+    <pre id="logBody"></pre>
+  </div>
+
+  <!-- Delete project dialog -->
+  <dialog id="deleteDialog" class="dialog">
+    <form method="dialog" id="deleteForm">
+      <h2>Delete project?</h2>
+      <p id="delSummary" class="hint"></p>
+      <div class="items" style="margin:12px 0">
+        <label class="check"><input type="checkbox" checked disabled> Project working files &amp; cache (<span id="delWorkMb">0 MB</span>)</label>
+        <label class="check" id="delOutRow"><input type="checkbox" id="delOut" checked> Finished video, cover &amp; upload text in <code>output\</code> (<span id="delOutMb">0 MB</span>)</label>
+        <label class="check" id="delSrcRow"><input type="checkbox" id="delSrc"> Raw source video in <code>input\</code>: <b id="delSrcName"></b> (<span id="delSrcMb">0 MB</span>)</label>
+        <p id="delSrcNote" class="hint hidden" style="margin:0 0 0 24px"></p>
+      </div>
+      <p><b id="delTotal"></b></p>
+      <div class="dialog-actions">
+        <span class="spacer"></span>
+        <button value="cancel" class="btn ghost">Cancel</button>
+        <button type="submit" value="ok" class="btn danger" id="delGo">Delete permanently</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Settings / API Key dialog -->
+  <dialog id="settingsDialog" class="dialog">
+    <form method="dialog" id="settingsForm">
+      <h2>⚙ Gemini API Key (AI Vision)</h2>
+      <p class="hint">Dùng để quét highlight bằng <b>Gemini Agentic Vision</b> (tự xem video &amp; tiết kiệm ~88% token). Key được lưu cục bộ trên ổ <code>E:\CAPCUT export\tools\studio-secrets.json</code>, không tốn token chat của IDE.</p>
+      <div id="keyStatusBox" class="key-status"></div>
+      <label>Gemini API Key <span class="hint">(lấy miễn phí tại <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>)</span>
+        <input id="geminiKeyInput" type="password" autocomplete="off" placeholder="Dán key dạng AIzaSy... vào đây">
+      </label>
+      <label>Model Agentic
+        <select id="geminiModelSel">
+          <option value="gemini-3.7-flash">gemini-3.7-flash (Khuyên dùng — cân bằng tốc độ &amp; chất lượng)</option>
+          <option value="gemini-3.6-flash">gemini-3.6-flash</option>
+          <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Nhanh &amp; rẻ nhất)</option>
+          <option value="gemini-3.8-flash">gemini-3.8-flash</option>
+        </select>
+      </label>
+      <div class="dialog-actions">
+        <button type="button" class="btn danger small" id="clearKeyBtn">Remove key</button>
+        <span class="spacer"></span>
+        <button value="cancel" class="btn ghost">Cancel</button>
+        <button type="submit" value="ok" class="btn primary" id="saveKeyBtn">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Help dialog -->
+  <dialog id="helpDialog" class="dialog wide">
+    <h2>How W1 Studio works</h2>
+    <ul class="help">
+      <li><b>Everything is saved on <code id="rootPath">E:\CAPCUT export</code></b> — videos in <i>input</i>, work-in-progress in <i>projects</i>, finished Shorts in <i>output</i>.</li>
+      <li><b>Times</b>: “Source time” is where the moment is in the original video (minutes:seconds). “Plays at” is when it appears in your Short.</li>
+      <li><b>Shortcuts</b>: <code>Ctrl+S</code> Save · <code>Ctrl+Z</code> / <code>Ctrl+Y</code> Undo / Redo · On Clips tab: <code>Space</code> Play/Pause, <code>I</code> Set In, <code>O</code> Set Out, <code>← / →</code> ±1s.</li>
+      <li><b>AI Vision (optional)</b>: Paste your free Gemini API key under <b>⚙ API Key</b> to scan videos visually even when out of IDE tokens.</li>
+      <li><b>Problems</b> panel tells you in plain words what to fix (e.g. Short longer than 3 minutes / 180s, voice lines overlapping, title too long).</li>
+      <li><b>Make video</b> only re-renders the parts you changed, so small fixes take seconds, not minutes. Audio is levelled automatically so it is never too loud.</li>
+      <li>Keep the black “W1 Studio” window open while you work — closing it stops the Studio.</li>
+    </ul>
+    <div class="dialog-actions"><span class="spacer"></span><button class="btn primary" onclick="helpDialog.close()">Got it</button></div>
+  </dialog>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
