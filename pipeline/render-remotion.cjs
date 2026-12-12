@@ -141,8 +141,10 @@ const segments = e.clips.map((c, i) => {
   return { i, clip: c, hash, segFile, cached };
 });
 
-const toRender = segments.filter((s) => !s.cached);
-console.log(`Segment cache: ${segments.length - toRender.length}/${segments.length} cached, ${toRender.length} to render`);
+const uncached = segments.filter((s) => !s.cached);
+// Keep the last occurrence, matching the previous final write to each cache file.
+const toRender = [...new Map(uncached.map((s) => [s.hash, s])).values()];
+console.log(`Segment cache: ${segments.length - uncached.length}/${segments.length} cached, ${toRender.length} unique to render`);
 
 
 // Stage through a temporary name so replacing a source never mutates an old hardlink.
@@ -171,7 +173,7 @@ function syncMedia(dir, files) {
   }
 }
 
-const renderTemp = path.join(p.build, 'remotion-temp');
+const renderTemp = path.join(p.build, `remotion-temp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
 async function renderSegments() {
   if (!toRender.length) return;
   const jobs = new Map();
@@ -188,8 +190,10 @@ async function renderSegments() {
   const srcH = srcInfo.video.height;
   const boost = e.audioBoostDb ? ['-af', `volume=${e.audioBoostDb}dB`] : [];
 
-  console.log(`Preparing ${e.clips.length} clip(s) with FFmpeg...`);
-  const clipFiles = e.clips.map((c) => {
+  // ShortsPro skips empty file entries, so keep the original timeline indices.
+  const neededClips = new Set(toRender.map((s) => s.i));
+  const clipFiles = e.clips.map((c, i) => {
+    if (!neededClips.has(i)) return '';
     const outName = `clip_${sliceVersion}_${c.src}_${c.length}_${e.audioBoostDb || 0}.mp4`;
     const slicePath = path.join(slicesDir, outName);
     if (noCache || !fs.statSync(slicePath, { throwIfNoEntry: false })?.size) {
@@ -198,7 +202,7 @@ async function renderSegments() {
       jobs.set(slicePath, [
         '-ss', ss, '-i', e.source, '-t', dur,
         '-r', String(fps),
-        '-c:v', 'libx264', '-crf', '16', '-preset', 'fast',
+        '-c:v', 'libx264', '-crf', '16', '-preset', 'veryfast',
         ...boost,
         '-c:a', 'aac', '-b:a', '192k',
       ]);
@@ -209,6 +213,7 @@ async function renderSegments() {
 
   const chatZooms = e.chatZooms || [];
   const chatFiles = chatZooms.map((z) => {
+    if (!toRender.some(({ clip }) => z.start < clip.start + clip.length && z.start + z.length > clip.start)) return '';
     const crop = z.crop || { left: 0, right: 63, top: 64, bottom: 11 };
     const outName = `chat_${sliceVersion}_${z.src}_${z.length}_${crop.left}_${crop.right}_${crop.top}_${crop.bottom}.mp4`;
     const slicePath = path.join(slicesDir, outName);
@@ -222,7 +227,7 @@ async function renderSegments() {
       jobs.set(slicePath, [
         '-ss', ss, '-i', e.source, '-t', dur,
         '-vf', `crop=${w}:${h}:${x}:${y},unsharp=5:5:0.8:5:5:0.0`,
-        '-c:v', 'libx264', '-crf', '14', '-preset', 'fast', '-an',
+        '-c:v', 'libx264', '-crf', '14', '-preset', 'veryfast', '-an',
       ]);
     }
     media.set(outName, slicePath);
@@ -244,6 +249,7 @@ async function renderSegments() {
     bgmFile = path.posix.join(pubRel, bgmName);
   }
 
+  console.log(`Preparing ${jobs.size} slice(s) with FFmpeg...`);
   await extractFiles(jobs, 3);
   syncMedia(pubDir, media);
   const propsPath = path.join(p.build, 'remotion-props.json');
@@ -298,11 +304,11 @@ async function renderSegments() {
       const temp = path.join(renderTemp, `seg_${seg.hash}.mp4`);
       console.log(`Rendering segment #${seg.i + 1} (frames ${start}-${end})...`);
       if (browser) {
-        await renderer.renderMedia({ ...options, composition, codec: 'h264', crf: 16, imageFormat: 'jpeg',
+        await renderer.renderMedia({ ...options, composition, codec: 'h264', crf: 16, x264Preset: 'veryfast', imageFormat: 'jpeg',
           frameRange: [start, end], outputLocation: temp, overwrite: true });
       } else {
         execFileSync(process.execPath, [remotionCli, 'render', bundleDir, 'ShortsPro', temp,
-          '--props', propsPath, '--frames', `${start}-${end}`, '--crf', '16'],
+          '--props', propsPath, '--frames', `${start}-${end}`, '--crf', '16', '--x264-preset', 'veryfast'],
         { cwd: cfg.remotion, stdio: 'inherit', env: renderEnv });
       }
       fs.renameSync(temp, seg.segFile);
