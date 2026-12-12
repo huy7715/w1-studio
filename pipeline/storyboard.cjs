@@ -3,14 +3,19 @@
 // usage: node storyboard.cjs <project>
 const fs = require('node:fs');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
+const { extractFiles } = require('./ffmpeg-pool.cjs');
 const { cfg, project, python } = require('./lib.cjs');
 
 const p = project(process.argv[2]);
 const e = p.edit;
 const fps = (e.sequence || {}).fps || 30;
 const sbDir = path.join(p.review, 'storyboard');
-fs.rmSync(sbDir, { recursive: true, force: true });
+const source = fs.realpathSync(e.source);
+const { size, mtimeMs } = fs.statSync(source);
+const version = createHash('sha256').update(JSON.stringify([source, size, mtimeMs, fps])).digest('hex').slice(0, 16);
+const frames = new Set();
+const jobs = new Map();
 fs.mkdirSync(sbDir, { recursive: true });
 
 const fmtTime = (sec) => {
@@ -30,9 +35,14 @@ for (let i = 0; i < (e.clips || []).length; i++) {
   const last = c.length - 1;
   const pad = Math.min(Math.round(.15 * fps), Math.floor(last / 2));
   for (const [label, offset] of Object.entries({in: pad, mid: Math.round(last / 2), out: last - pad})) {
-    const image = path.join(sbDir, `clip_${String(i + 1).padStart(2, '0')}_${label}.jpg`);
-    execFileSync(cfg.ffmpeg, ['-y', '-loglevel', 'error', '-ss', ((c.src + offset) / fps).toFixed(6),
-      '-i', e.source, '-vf', 'scale=640:-1', '-frames:v', '1', '-q:v', '3', image]);
+    const frame = c.src + offset;
+    const name = `f_${frame}_${version}.jpg`;
+    const image = path.join(sbDir, name);
+    frames.add(name);
+    if (!fs.statSync(image, { throwIfNoEntry: false })?.size) {
+      jobs.set(image, ['-ss', (frame / fps).toFixed(6), '-i', source, '-vf', 'scale=640:-1',
+        '-frames:v', '1', '-q:v', '3']);
+    }
     images[label] = image;
   }
   const tlStart = c.start;
@@ -68,20 +78,28 @@ const totalSec = e.clips.length
   ? (Math.max(...e.clips.map((c) => c.start + c.length)) / fps).toFixed(2)
   : '0.00';
 
-const metaPath = path.join(sbDir, 'meta.json');
-fs.writeFileSync(metaPath, JSON.stringify({ name: p.name, totalSec, rows }, null, 2), 'utf8');
-const sheetPath = path.join(p.review, 'storyboard.jpg');
-python('storyboard_sheet.py', [metaPath, sheetPath]);
-const checked = JSON.parse(fs.readFileSync(metaPath, 'utf8')).rows;
-const mdLines = [
-  `# Storyboard — \`${p.name}\` (${totalSec}s, ${rows.length} clips)`,
-  '',
-  '| # | Timeline | Source Time | Headline | Captions | Overlays | Warnings | VO | Chat |',
-  '|---:|---|---|---|---|---|---|---|---|',
-  ...checked.map(r => '| ' + [r.index,r.tlRange,r.srcRange,r.headline,r.captions,r.overlays,r.warnings,r.vo,r.chatZoom ? 'YES' : '—'].map(v => String(v || '—').replace(/\|/g,'\\|').replace(/\s+/g,' ')).join(' | ') + ' |'),
-  '',
-];
-const mdPath = path.join(p.review, 'storyboard.md');
-fs.writeFileSync(mdPath, mdLines.join('\n'), 'utf8');
+async function publish() {
+  console.log(`Storyboard frames: ${frames.size - jobs.size}/${frames.size} cached`);
+  await extractFiles(jobs, 4);
+  const metaPath = path.join(sbDir, 'meta.json');
+  fs.writeFileSync(metaPath, JSON.stringify({ name: p.name, totalSec, rows }, null, 2), 'utf8');
+  const sheetPath = path.join(p.review, 'storyboard.jpg');
+  python('storyboard_sheet.py', [metaPath, sheetPath]);
+  const checked = JSON.parse(fs.readFileSync(metaPath, 'utf8')).rows;
+  const mdLines = [
+    `# Storyboard — \`${p.name}\` (${totalSec}s, ${rows.length} clips)`,
+    '',
+    '| # | Timeline | Source Time | Headline | Captions | Overlays | Warnings | VO | Chat |',
+    '|---:|---|---|---|---|---|---|---|---|',
+    ...checked.map(r => '| ' + [r.index,r.tlRange,r.srcRange,r.headline,r.captions,r.overlays,r.warnings,r.vo,r.chatZoom ? 'YES' : '—'].map(v => String(v || '—').replace(/\|/g,'\\|').replace(/\s+/g,' ')).join(' | ') + ' |'),
+    '',
+  ];
+  const mdPath = path.join(p.review, 'storyboard.md');
+  fs.writeFileSync(mdPath, mdLines.join('\n'), 'utf8');
 
-console.log(`Storyboard ready:\n  ${mdPath}\n  ${sheetPath}`);
+  console.log(`Storyboard ready:\n  ${mdPath}\n  ${sheetPath}`);
+  for (const name of fs.readdirSync(sbDir)) {
+    if (/^f_.*\.jpg$/.test(name) && !frames.has(name)) fs.unlinkSync(path.join(sbDir, name));
+  }
+}
+publish().catch(error => { console.error(error); process.exitCode = 1; });

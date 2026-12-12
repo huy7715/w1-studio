@@ -1,8 +1,38 @@
 // Shared helpers: paths, project loading, FilmCraft/PhotoCraft runners.
 const fs = require('node:fs');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 const { readEdit } = require('./project-edit.cjs');
+
+const DEFAULT_STAGE_TIMEOUT_MS = Number(process.env.W1_STAGE_TIMEOUT_MS || 30 * 60 * 1000);
+
+function killTree(pid) {
+  if (!pid) return;
+  try {
+    if (process.platform === 'win32') {
+      execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+    } else {
+      process.kill(pid, 'SIGKILL');
+    }
+  } catch {}
+}
+
+function runSyncWithTimeout(cmd, args, opts = {}) {
+  const timeout = opts.timeout ?? DEFAULT_STAGE_TIMEOUT_MS;
+  const res = spawnSync(cmd, args, { windowsHide: true, ...opts, timeout });
+  if (res.error) {
+    if (res.error.code === 'ETIMEDOUT') {
+      killTree(res.pid);
+      throw new Error(`${path.basename(cmd)} timed out after ${Math.round(timeout / 1000)}s`);
+    }
+    throw res.error;
+  }
+  if (res.status !== 0) {
+    const detail = typeof res.stderr === 'string' && res.stderr.trim() ? '\n' + res.stderr.trim() : '';
+    throw new Error(`${path.basename(cmd)} exited with code ${res.status}${detail}`);
+  }
+  return res.stdout;
+}
 
 const studio = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'studio.config.json'), 'utf8'));
 const cfg = {
@@ -32,6 +62,8 @@ function projectPaths(name) {
     fcproj: path.join(dir, name + '.fcproj'),
     coverPcraft: path.join(dir, 'cover.pcraft'),
     coverJpg: path.join(dir, 'cover.jpg'),
+    coverLandscapePcraft: path.join(dir, 'cover-landscape.pcraft'),
+    coverLandscapeJpg: path.join(dir, 'cover-landscape.jpg'),
   };
 }
 
@@ -48,7 +80,7 @@ function project(name) {
 
 // Run FilmCraft CLI with raw args; returns stdout.
 function fc(args, opts = {}) {
-  return execFileSync(cfg.filmcraft, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...opts });
+  return runSyncWithTimeout(cfg.filmcraft, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...opts });
 }
 
 // Run a FilmCraft command batch (.jsonl); throws if any command fails.
@@ -96,7 +128,7 @@ function wavSeconds(file) {
 }
 
 function python(script, args, opts = {}) {
-  return execFileSync(cfg.python, [path.join(cfg.pipeline, script), ...args],
+  return runSyncWithTimeout(cfg.python, [path.join(cfg.pipeline, script), ...args],
     { stdio: 'inherit', env: { ...process.env, HF_HOME: cfg.hfCache, PYTHONIOENCODING: 'utf-8' }, ...opts });
 }
 

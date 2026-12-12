@@ -17,7 +17,8 @@ param(
   [switch]$Remotion,
   [string]$Section,
   [string]$Cookies,
-  [string]$Mode = 'game'
+  [string]$Mode = 'game',
+  [string]$Format
 )
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
@@ -26,14 +27,42 @@ $root = $conf.root
 $dirs = @{ input = "$root\input"; output = "$root\output"; projects = "$root\projects" }
 foreach ($d in $dirs.Values) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
 
+$stageTimeoutSec = if ($env:W1_STAGE_TIMEOUT_SEC -and ($env:W1_STAGE_TIMEOUT_SEC -as [int]) -gt 0) { [int]$env:W1_STAGE_TIMEOUT_SEC } else { 1800 }
+
+function Quote-WinArg([string]$a) {
+  if ($null -eq $a -or $a -eq '') { return '""' }
+  if ($a -notmatch '[\s"]') { return $a }
+  return '"' + ($a -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
+}
+
+function Invoke-StageProcess([string]$FilePath, [string[]]$ArgumentList, [string]$Label, [int]$TimeoutSec = $stageTimeoutSec) {
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $FilePath
+  $psi.Arguments = (($ArgumentList | ForEach-Object { Quote-WinArg ([string]$_) }) -join ' ')
+  $psi.UseShellExecute = $false
+  $proc = [System.Diagnostics.Process]::Start($psi)
+  try {
+    if (-not $proc.WaitForExit($TimeoutSec * 1000)) {
+      & taskkill.exe /PID $proc.Id /T /F 2>$null | Out-Null
+      throw "$Label timed out after ${TimeoutSec}s"
+    }
+    if ($proc.ExitCode -ne 0) { throw "$Label failed (exit $($proc.ExitCode))" }
+  } finally {
+    if ($proc -and -not $proc.HasExited) {
+      & taskkill.exe /PID $proc.Id /T /F 2>$null | Out-Null
+    }
+    if ($proc) { $proc.Dispose() }
+  }
+}
+
 function Run-Node([string]$script) {
   & node.exe (Join-Path $here "pipeline\$script") @args
   if ($LASTEXITCODE -ne 0) { throw "$script failed (exit $LASTEXITCODE)" }
 }
 function Run-Py([string]$script) {
   $env:HF_HOME = $conf.hfCache; $env:PYTHONIOENCODING = 'utf-8'
-  & $conf.python (Join-Path $here "pipeline\$script") @args
-  if ($LASTEXITCODE -ne 0) { throw "$script failed (exit $LASTEXITCODE)" }
+  $pyArgs = @((Join-Path $here "pipeline\$script")) + $args
+  Invoke-StageProcess -FilePath $conf.python -ArgumentList $pyArgs -Label $script
 }
 function Need-Target {
   if (-not $Target) { throw "Project name required. See: .\yt.ps1 status" }
@@ -69,8 +98,7 @@ switch ($Command) {
     if ($Cookies) { $dlArgs += @('--cookies', $Cookies) }
     $dlArgs += @('--', $Target)
     Write-Host "Fetching 1080p60 Full HD into $($dirs.input) ..." -ForegroundColor Cyan
-    & $ytdlp @dlArgs
-    if ($LASTEXITCODE -ne 0) { throw "yt-dlp failed (exit $LASTEXITCODE)" }
+    Invoke-StageProcess -FilePath $ytdlp -ArgumentList $dlArgs -Label 'yt-dlp'
   }
   'new' {
     if (-not $Target) { throw "Usage: .\yt.ps1 new <video file in input> [-Name project-name]" }
@@ -110,16 +138,14 @@ switch ($Command) {
       $ytdlp = Join-Path (Split-Path $conf.python) 'yt-dlp.exe'
       $videoFile = "$outDir\ref.mp4"
       Write-Host "Downloading reference video -> $videoFile ..." -ForegroundColor Cyan
-      & $ytdlp -f 'bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best' --merge-output-format mp4 --ffmpeg-location $ffDir -o $videoFile -- $Target
-      if ($LASTEXITCODE -ne 0) { throw "yt-dlp failed (exit $LASTEXITCODE)" }
+      Invoke-StageProcess -FilePath $ytdlp -ArgumentList @('-f', 'bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best', '--merge-output-format', 'mp4', '--ffmpeg-location', $ffDir, '-o', $videoFile, '--', $Target) -Label 'yt-dlp'
     } else {
       if (-not (Test-Path $videoFile)) { $videoFile = "$($dirs.input)\$Target" }
       if (-not (Test-Path $videoFile)) { throw "Video not found: $Target" }
     }
     $rea = Join-Path (Split-Path $conf.python) 'rea-video.exe'
     Write-Host "Reverse-engineering shots, pacing & audio -> $outDir ..." -ForegroundColor Cyan
-    & $rea --lang en decompose $videoFile -o $outDir --no-vlm
-    if ($LASTEXITCODE -ne 0) { throw "rea-video failed (exit $LASTEXITCODE)" }
+    Invoke-StageProcess -FilePath $rea -ArgumentList @('--lang', 'en', 'decompose', $videoFile, '-o', $outDir, '--no-vlm') -Label 'rea-video'
     Write-Host "Analysis ready:`n  $outDir\report.html`n  $outDir\VIDEO.md" -ForegroundColor Green
   }
   'validate' { Need-Target; Run-Node 'validate.cjs' $Target }
@@ -127,7 +153,7 @@ switch ($Command) {
   'captions' { Need-Target; Run-Py 'captions.py' "$($dirs.projects)\$Target" }
   'remotion' { Need-Target; Run-Node 'render-remotion.cjs' $Target }
   'timeline' { Need-Target; Run-Node 'build-timeline.cjs' $Target }
-  'cover' { Need-Target; Run-Node 'build-cover.cjs' $Target }
+  'cover' { Need-Target; if ($Format) { Run-Node 'build-cover.cjs' $Target '--format' $Format } else { Run-Node 'build-cover.cjs' $Target } }
   'export' { Need-Target; Run-Node 'export.cjs' $Target }
   'build' {
     Need-Target

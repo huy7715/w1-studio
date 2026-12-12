@@ -2,6 +2,15 @@
 
 W1 Studio (`.\yt.ps1 ui`) and the CLI share each project's `edit.json`. Build via `.\yt.ps1 build <slug> -Remotion` for the Remotion + GSAP segmented renderer and PhotoCraft cover. The default build also supports the FilmCraft workflow.
 
+### Free OpenRouter script suggestions in W1 Studio
+
+1. Start FCC Desktop with the configured OpenRouter key, then open W1 Studio at `http://127.0.0.1:4747` (or run `W1 Studio.cmd`). The **⚙ API Key** button configures Gemini for a separate feature; AI script uses FCC on `127.0.0.1:8082`.
+2. Save your chosen cuts in **1 Clips**. Open **2 Text & voice**, add verified events to **Skeleton / ghi chú đã xác minh** (cut numbers help), then click **Gợi ý script**. The job samples one actual source frame per cut and asks the free vision model for short Vietnamese voice lines, headlines, title ideas and cover text.
+3. Inspect each frame and the whole cut, then choose **Dùng lời dẫn** or **Dùng headline** for useful lines. These buttons change the editor only; press **Save** to write `edit.json`. If cuts change, generate again. Drafts and frames stay under `E:\CAPCUT export\projects\<slug>\review\ai-script-*`.
+4. Refresh the storyboard in **4 Preview & make video** and check timing, audio and on-screen facts before rendering. Cover images continue through the existing PhotoCraft workflow. OpenRouter free image-generation availability may change; this feature does not create image assets.
+
+The model sees still frames, not the full action or audio. It can misread a scene; your verified skeleton and review decide which lines belong in the video. Free model availability and rate limits depend on OpenRouter.
+
 ### Vietnamese speech and motion overlays
 
 1. Run `.\yt.ps1 takes <slug>`. With no review/transcript.json it transcribes Vietnamese speech between pauses. To refresh a talking project transcript, use `.\yt.ps1 highlights <slug> -Mode speech` first. Review `review/takes.md` and edit boolean `keep` flags in `review/takes.json`. Regenerating takes replaces these suggestions.

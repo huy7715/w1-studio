@@ -7,7 +7,7 @@ const media = (f) => (f ? `/media?path=${encodeURIComponent(typeof f === 'string
 const S = {
   status: null, name: null, data: null, edit: null, dirty: false, tab: 'clips',
   job: null, validation: null, log: [], connected: false,
-  undo: [], redo: [], lastEditSnap: null, markIn: null, markOut: null,
+  undo: [], redo: [], lastEditSnap: null, markIn: null, markOut: null, aiNotes: '',
 };
 const SFX = [
   ['hit', 'Hit (Crisp impact / kill)'],
@@ -92,13 +92,21 @@ function renderSidebar() {
 
 // ---------- project ----------
 let projectRequest = 0;
+let editGeneration = 0;
 async function openProject(name, keepTab = false) {
+  if (window.dailyNewsLeave && !window.dailyNewsLeave()) return;
   if (S.dirty && !confirm('You have unsaved changes. Discard them and open the saved version?')) return;
   const request = ++projectRequest;
+  const currentName = S.name;
+  const generation = editGeneration;
   try {
     const d = await api('GET', '/api/projects/' + encodeURIComponent(name));
-    if (request !== projectRequest) return;
-    S.name = d.name; S.data = d; S.edit = d.edit; S.validation = d.validation; S.dirty = false;
+    if (request !== projectRequest || S.name !== currentName) return;
+    if (editGeneration !== generation) {
+      toast('Project kept open because you made changes while loading.');
+      return;
+    }
+    S.name = d.name; S.data = d; S.edit = d.edit; S.validation = d.validation; S.dirty = false; S.aiNotes = d.aiNotes || '';
     S.undo = []; S.redo = []; S.lastEditSnap = JSON.stringify(d.edit);
     S.markIn = null; S.markOut = null;
     if (!keepTab) S.tab = d.files.video ? 'make' : 'clips';
@@ -117,6 +125,10 @@ async function refreshFiles() {
   data.files = d.files;
   data.snapshots = d.snapshots;
   data.highlights = d.highlights;
+  data.storyboardMeta = d.storyboardMeta;
+  data.aiDraft = d.aiDraft;
+  if (S.aiNotes === data.aiNotes) S.aiNotes = d.aiNotes || '';
+  data.aiNotes = d.aiNotes;
   if (!S.dirty) {
     S.edit = d.edit;
     S.validation = d.validation;
@@ -126,6 +138,7 @@ async function refreshFiles() {
 }
 
 function markDirty(skipHistory = false) {
+  editGeneration++;
   if (!skipHistory && S.edit) {
     const cur = JSON.stringify(S.edit);
     if (S.lastEditSnap && S.lastEditSnap !== cur) {
@@ -546,8 +559,8 @@ function tabClips() {
   if (hl && Array.isArray(hl.items) && hl.items.length) {
     hlList.innerHTML = hl.items.map((it, idx) => `
       <div class="item hl-item" data-hi="${idx}">
-        <span class="badge done">${it.score}%</span>
-        <div class="hl-meta"><b>${clock(it.start)}</b> <span class="hint">(${it.length}s)</span><div class="hl-reason">${esc(it.reason)}</div></div>
+        <span class="badge done">${esc(it.score)}%</span>
+        <div class="hl-meta"><b>${clock(it.start)}</b> <span class="hint">(${esc(it.length)}s)</span><div class="hl-reason">${esc(it.reason)}</div></div>
         <div class="actions">
           <button class="btn icon" data-ha="watch" title="Jump player here">▶ Watch</button>
           <button class="btn icon" data-ha="add" title="Add to your Short">＋ Add</button>
@@ -714,6 +727,7 @@ function tabText() {
     <div class="grid2">
       <div>
         <div class="card"><h2>Where things are in your Short</h2><p class="hint">All times on this page are seconds in the <b>finished Short</b>. Click any clip on the bar to jump the preview player.</p>${timelineBar()}</div>
+        ${renderAiScriptCard()}
         <div class="card">
           <h2>Headlines</h2><p class="hint">Big text at the top of the screen. Short, punchy, ALL CAPS works best.</p>
           <div class="items" id="headList"></div>
@@ -1007,6 +1021,7 @@ function tabText() {
     markDirty();
   };
   $('#ctaText').oninput = setCta; $('#ctaAt').onchange = setCta;
+  bindAiScriptCard();
 }
 
 // ---------- tab: cover & youtube ----------
@@ -1038,14 +1053,15 @@ function tabPublish() {
           <label>Small line on top<input data-cv="kicker" value="${esc(cv.kicker)}"></label>
           <div class="row"><label>Big line 1<input data-cv="line1" value="${esc(cv.line1)}"></label><label>Big line 2<input data-cv="line2" value="${esc(cv.line2)}"></label></div>
           <label style="max-width:240px">Background frame from source time<input id="cvFrame" value="${cv.frameSeconds != null ? clock(cv.frameSeconds) : ''}" placeholder="e.g. 5:12"></label>
-          <div class="add-row">
-            <button type="button" class="btn" id="rebuildCoverBtn" data-run="cover">🖼 Rebuild cover only (fast)</button>
+          ${renderCoverCropper()}
+          <div class="add-row" style="margin-top:12px">
+            <button type="button" class="btn primary" id="rebuildCoverBtn" data-run="cover">🖼 Rebuild cover only (fast)</button>
           </div>
         </div>
       </div>
       <div class="sticky">
         <div class="card"><h2>Current cover</h2>
-          ${f.cover ? `<img class="preview-img" src="${media(f.cover)}" onclick="window.open(this.src)">` : '<p class="hint">No cover yet — click “Rebuild cover only” or “Make video”.</p>'}
+          ${renderCoverPreviewStage(f.cover)}
         </div>
       </div>
     </div>`;
@@ -1066,8 +1082,9 @@ function tabPublish() {
   $('#ytDesc').oninput = (ev) => { yt.description = ev.target.value; counts(); markDirty(); };
   $('#ytTags').oninput = (ev) => { yt.tags = ev.target.value.split(',').map((t) => t.trim()).filter(Boolean); counts(); markDirty(); };
   $$('[data-cv]').forEach((i) => i.oninput = () => { cv[i.dataset.cv] = i.value; e.cover = cv; markDirty(); });
-  $('#cvFrame').onchange = (ev) => { const s = parseClock(ev.target.value); if (!Number.isFinite(s)) { ev.target.value = cv.frameSeconds == null ? '' : clock(cv.frameSeconds); return toast('Use minutes:seconds, e.g. 5:12', 'err'); } cv.frameSeconds = s; e.cover = cv; markDirty(); };
+  $('#cvFrame').onchange = (ev) => { const s = parseClock(ev.target.value); if (!Number.isFinite(s)) { ev.target.value = cv.frameSeconds == null ? '' : clock(cv.frameSeconds); return toast('Use minutes:seconds, e.g. 5:12', 'err'); } cv.frameSeconds = s; e.cover = cv; const v = $('#cvSourceVid'); const sc = $('#cvScrub'); if (v && v.readyState >= 1) { try { v.currentTime = s; } catch {} } if (sc) sc.value = String(s); markDirty(); };
   $('#rebuildCoverBtn').onclick = () => runJob('cover', {});
+  bindCoverEditor();
 }
 
 // ---------- tab: preview & make ----------
@@ -1091,7 +1108,7 @@ function tabMake() {
             <label class="check"><input type="checkbox" id="optNoCache"> Re-render everything</label></div></div>
             <button class="btn primary big" data-run="render" ${busy || !v.ok ? 'disabled' : ''} title="${v.ok ? '' : 'Fix the problems first'}">🎬 Make video</button></div>
         </div>
-        ${f.storyboard ? `<div class="card" style="margin-top:16px"><h2>Storyboard</h2><p class="hint">Click to open full size.</p><img class="preview-img" src="${media(f.storyboard)}" onclick="window.open(this.src)"></div>` : ''}
+        ${renderStoryboardCard()}
       </div>
       <div class="sticky">
         <div class="card"><h2>Your Short</h2>
@@ -1111,6 +1128,7 @@ function tabMake() {
     const k = b.dataset.copy; const val = k === 'tags' ? (yt.tags || []).join(', ') : (yt[k] || '');
     navigator.clipboard.writeText(val).then(() => toast('Copied ' + k + ' ✓', 'ok'));
   });
+  bindStoryboardCard();
 }
 
 // ---------- tab: history ----------
@@ -1207,6 +1225,10 @@ function setProgress(p) {
 async function jobFinished(j) {
   if (j.status === 'failed') { toast(j.error || 'Something went wrong — see details.', 'err'); $('#logDrawer').classList.remove('hidden'); }
   if (j.status === 'done') toast(`${j.title} finished ✓`, 'ok');
+  if (j.action === 'daily-news') {
+    window.dispatchEvent(new CustomEvent('daily-render-finished', {detail:j}));
+    return;
+  }
   await loadStatus();
   if (j.status !== 'done') return;
   if (j.action === 'fetch') { toast('Downloaded! Now pick it under “From my input folder” to create a project.', 'ok'); openNewDialog('file'); }
@@ -1411,6 +1433,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   $('#logClose').onclick = () => $('#logDrawer').classList.add('hidden');
   $('#logCopy').onclick = () => navigator.clipboard.writeText(S.log.join('\n')).then(() => toast('Log copied', 'ok'));
   document.addEventListener('keydown', (ev) => {
+    if (!$('#dailyWorkspace').classList.contains('hidden')) return;
     const mod = ev.ctrlKey || ev.metaKey;
     const k = ev.key.toLowerCase();
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '');

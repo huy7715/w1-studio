@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# Node
+node_modules/
+npm-debug.log*
+
+# Secrets / Environment
+.env
+.env.*
+!.env.example
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.tmp
+
+# External agent skills (not part of W1 Studio repo)
+.agents/skills/taste-skill/
+.agents/skills/video-shotcraft/
+.agents/skills/remotion-best-practices/
+.agents/skills/bang-motion/

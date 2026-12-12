@@ -1,8 +1,8 @@
 // Incremental Segment-Cached Remotion Renderer (v2 — Single Bundle + Clean Staging + BGM Ducking):
 // - Saves a timestamped snapshot of edit.json in build/snapshots/ (for easy restore)
 // - Hashes each clip segment (relative to segment start, so deleting/shifting clips keeps unchanged segments cached!)
-// - Cleans remotion/public/projects/ so only the active project's clips are staged
-// - Runs `remotion bundle` ONCE before rendering only changed segments via `--frames=start-end`
+// - Syncs active project media and caches the bundle across edits
+// - Shares one browser across changed segments
 // - Copies video streams through the stitch and aligns audio before normalizing.
 // usage: node render-remotion.cjs <project> [--no-cache]
 const crypto = require('node:crypto');
@@ -12,7 +12,8 @@ const { execFileSync } = require('node:child_process');
 const { cfg, project, python, wavSeconds } = require('./lib.cjs');
 const { saveSnapshot } = require('./project-edit.cjs');
 const { probeMedia } = require('./media-probe.cjs');
-const { ffmpeg, stitch } = require('./stitch-remotion.cjs');
+const { extractFiles } = require('./ffmpeg-pool.cjs');
+const { stitch } = require('./stitch-remotion.cjs');
 
 const p = project(process.argv[2]);
 const noCache = process.argv.includes('--no-cache');
@@ -144,16 +145,44 @@ const toRender = segments.filter((s) => !s.cached);
 console.log(`Segment cache: ${segments.length - toRender.length}/${segments.length} cached, ${toRender.length} to render`);
 
 
-if (toRender.length > 0) {
+// Stage through a temporary name so replacing a source never mutates an old hardlink.
+function syncMedia(dir, files) {
+  fs.mkdirSync(dir, { recursive: true });
+  for (const [name, source] of files) {
+    const dest = path.join(dir, name);
+    const src = fs.statSync(source);
+    const old = fs.statSync(dest, { throwIfNoEntry: false });
+    if (old && src.size === old.size && Math.abs(src.mtimeMs - old.mtimeMs) < 0.001) continue;
+    const temp = path.join(dir, crypto.randomUUID());
+    try {
+      try {
+        fs.linkSync(source, temp);
+      } catch {
+        fs.copyFileSync(source, temp);
+        fs.utimesSync(temp, src.atimeMs / 1000, src.mtimeMs / 1000);
+      }
+      fs.renameSync(temp, dest);
+    } finally {
+      fs.rmSync(temp, { force: true });
+    }
+  }
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isFile() && !files.has(entry.name)) fs.unlinkSync(path.join(dir, entry.name));
+  }
+}
+
+const renderTemp = path.join(p.build, 'remotion-temp');
+async function renderSegments() {
+  if (!toRender.length) return;
+  const jobs = new Map();
+  const media = new Map();
   // Keep sliced clips in project build/slices/ and stage ONLY active project into remotion/public/projects/<name>/
   const slicesDir = path.join(p.build, 'slices');
   fs.mkdirSync(slicesDir, { recursive: true });
 
   const pubProjectsRoot = path.join(cfg.remotion, 'public', 'projects');
-  fs.rmSync(pubProjectsRoot, { recursive: true, force: true });
   const pubRel = path.posix.join('projects', p.name);
   const pubDir = path.join(pubProjectsRoot, p.name);
-  fs.mkdirSync(pubDir, { recursive: true });
 
   const srcW = srcInfo.video.width;
   const srcH = srcInfo.video.height;
@@ -163,19 +192,18 @@ if (toRender.length > 0) {
   const clipFiles = e.clips.map((c) => {
     const outName = `clip_${sliceVersion}_${c.src}_${c.length}_${e.audioBoostDb || 0}.mp4`;
     const slicePath = path.join(slicesDir, outName);
-    if (noCache || !fs.existsSync(slicePath)) {
+    if (noCache || !fs.statSync(slicePath, { throwIfNoEntry: false })?.size) {
       const ss = (c.src / fps).toFixed(3);
       const dur = (c.length / fps).toFixed(3);
-      ffmpeg([
+      jobs.set(slicePath, [
         '-ss', ss, '-i', e.source, '-t', dur,
         '-r', String(fps),
         '-c:v', 'libx264', '-crf', '16', '-preset', 'fast',
         ...boost,
         '-c:a', 'aac', '-b:a', '192k',
-        slicePath,
       ]);
     }
-    fs.copyFileSync(slicePath, path.join(pubDir, outName));
+    media.set(outName, slicePath);
     return path.posix.join(pubRel, outName);
   });
 
@@ -184,28 +212,27 @@ if (toRender.length > 0) {
     const crop = z.crop || { left: 0, right: 63, top: 64, bottom: 11 };
     const outName = `chat_${sliceVersion}_${z.src}_${z.length}_${crop.left}_${crop.right}_${crop.top}_${crop.bottom}.mp4`;
     const slicePath = path.join(slicesDir, outName);
-    if (noCache || !fs.existsSync(slicePath)) {
+    if (noCache || !fs.statSync(slicePath, { throwIfNoEntry: false })?.size) {
       const ss = (z.src / fps).toFixed(3);
       const dur = (z.length / fps).toFixed(3);
       const x = Math.min(srcW - 2, Math.floor(crop.left * srcW / 200) * 2);
       const y = Math.min(srcH - 2, Math.floor(crop.top * srcH / 200) * 2);
       const w = Math.min(srcW - x, Math.max(2, Math.floor((100 - crop.left - crop.right) * srcW / 200) * 2));
       const h = Math.min(srcH - y, Math.max(2, Math.floor((100 - crop.top - crop.bottom) * srcH / 200) * 2));
-      ffmpeg([
+      jobs.set(slicePath, [
         '-ss', ss, '-i', e.source, '-t', dur,
         '-vf', `crop=${w}:${h}:${x}:${y},unsharp=5:5:0.8:5:5:0.0`,
         '-c:v', 'libx264', '-crf', '14', '-preset', 'fast', '-an',
-        slicePath,
       ]);
     }
-    fs.copyFileSync(slicePath, path.join(pubDir, outName));
+    media.set(outName, slicePath);
     return path.posix.join(pubRel, outName);
   });
 
   const audioFiles = {};
   for (const f of fs.readdirSync(p.media)) {
     if (f.endsWith('.wav')) {
-      fs.copyFileSync(path.join(p.media, f), path.join(pubDir, f));
+      media.set(f, path.join(p.media, f));
       audioFiles[f] = path.posix.join(pubRel, f);
     }
   }
@@ -213,60 +240,104 @@ if (toRender.length > 0) {
   let bgmFile;
   if (bgmSpec?.file && fs.existsSync(bgmSpec.file)) {
     const bgmName = 'bgm' + path.extname(bgmSpec.file);
-    fs.copyFileSync(bgmSpec.file, path.join(pubDir, bgmName));
+    media.set(bgmName, bgmSpec.file);
     bgmFile = path.posix.join(pubRel, bgmName);
   }
 
+  await extractFiles(jobs, 3);
+  syncMedia(pubDir, media);
   const propsPath = path.join(p.build, 'remotion-props.json');
-  fs.writeFileSync(propsPath, JSON.stringify({ edit: e, captions, clipFiles, chatFiles, audioFiles, bgmFile }, null, 2));
+  const inputProps = { edit: e, captions, clipFiles, chatFiles, audioFiles, bgmFile };
+  fs.writeFileSync(propsPath, JSON.stringify(inputProps, null, 2));
 
   // Remotion and its Chromium children create profiles and media intermediates in OS temp.
-  const renderTemp = path.join(p.build, 'remotion-temp');
   fs.mkdirSync(renderTemp, { recursive: true });
   const renderEnv = { ...process.env, TMP: renderTemp, TEMP: renderTemp, TMPDIR: renderTemp };
 
   // Bundle ONCE for all segments (avoids re-bundling & re-copying public/ on every segment)
   const remotionCli = path.join(cfg.remotion, 'node_modules', '@remotion', 'cli', 'remotion-cli.js');
   const bundleDir = path.join(p.build, 'remotion-bundle');
-  fs.rmSync(bundleDir, { recursive: true, force: true });
-  console.log('Bundling Remotion once for all segments...');
-  execFileSync(process.execPath, [
-    remotionCli, 'bundle', 'src/index.ts', '--out-dir', bundleDir,
-  ], { cwd: cfg.remotion, stdio: 'inherit', env: renderEnv });
-
-  for (const seg of toRender) {
-    const fStart = seg.clip.start;
-    const fEnd = seg.clip.start + seg.clip.length - 1;
-    console.log(`Rendering segment #${seg.i + 1} (frames ${fStart}-${fEnd})...`);
+  const stamp = path.join(bundleDir, '.src-hash');
+  if (!fs.existsSync(stamp) || fs.readFileSync(stamp, 'utf8') !== remotionSrcHash) {
+    fs.rmSync(stamp, { force: true });
+    // Project media is synced below. Keep other projects out of this project's bundle.
+    const sharedPublic = fs.mkdtempSync(path.join(renderTemp, 'shared-public-'));
+    const publicRoot = path.dirname(pubProjectsRoot);
+    for (const name of fs.readdirSync(publicRoot)) {
+      if (name !== 'projects') {
+        fs.cpSync(path.join(publicRoot, name), path.join(sharedPublic, name), { recursive: true });
+      }
+    }
+    console.log('Bundling changed Remotion source...');
     execFileSync(process.execPath, [
-      remotionCli, 'render', bundleDir, 'ShortsPro', seg.segFile,
-      '--props', propsPath,
-      '--frames', `${fStart}-${fEnd}`,
-      '--crf', '16',
+      remotionCli, 'bundle', 'src/index.ts', '--out-dir', bundleDir, '--public-dir', sharedPublic,
     ], { cwd: cfg.remotion, stdio: 'inherit', env: renderEnv });
+    fs.writeFileSync(stamp, remotionSrcHash);
+  }
+  syncMedia(path.join(bundleDir, 'public', pubRel),
+    new Map([...media.keys()].map(name => [name, path.join(pubDir, name)])));
+
+  // The Node API resolves the browser and compositor from the Remotion installation.
+  process.chdir(cfg.remotion);
+  Object.assign(process.env, { TMP: renderTemp, TEMP: renderTemp, TMPDIR: renderTemp });
+  let renderer;
+  try {
+    renderer = require(require.resolve('@remotion/renderer', { paths: [cfg.remotion] }));
+  } catch (error) {
+    if (error.code !== 'MODULE_NOT_FOUND') throw error;
+  }
+  const useApi = renderer?.openBrowser && renderer.selectComposition && renderer.renderMedia;
+  if (!useApi) console.log('Renderer API unavailable, using the Remotion CLI.');
+  const browser = useApi ? await renderer.openBrowser('chrome') : null;
+  try {
+    const options = { serveUrl: bundleDir, inputProps, puppeteerInstance: browser };
+    const composition = browser ? await renderer.selectComposition({ ...options, id: 'ShortsPro' }) : null;
+    for (const seg of toRender) {
+      const start = seg.clip.start;
+      const end = start + seg.clip.length - 1;
+      const temp = path.join(renderTemp, `seg_${seg.hash}.mp4`);
+      console.log(`Rendering segment #${seg.i + 1} (frames ${start}-${end})...`);
+      if (browser) {
+        await renderer.renderMedia({ ...options, composition, codec: 'h264', crf: 16, imageFormat: 'jpeg',
+          frameRange: [start, end], outputLocation: temp, overwrite: true });
+      } else {
+        execFileSync(process.execPath, [remotionCli, 'render', bundleDir, 'ShortsPro', temp,
+          '--props', propsPath, '--frames', `${start}-${end}`, '--crf', '16'],
+        { cwd: cfg.remotion, stdio: 'inherit', env: renderEnv });
+      }
+      fs.renameSync(temp, seg.segFile);
+    }
+  } finally {
+    if (browser) await browser.close({ silent: true });
   }
 }
 
-// Publish only after the exported file passes the stream checks.
-const outDir = path.join(cfg.output, p.name);
-fs.mkdirSync(outDir, { recursive: true });
-const outMp4 = path.join(outDir, p.name + '.mp4');
-const loudness = e.loudness === false ? null : (e.loudness ?? -16);
-console.log('Stitching ' + segments.length + ' segment(s) → ' + outMp4);
-stitch(segments, { build: p.build, output: outMp4, fps, loudness });
+function publish() {
+  // Publish only after the exported file passes the stream checks.
+  const outDir = path.join(cfg.output, p.name);
+  fs.mkdirSync(outDir, { recursive: true });
+  const outMp4 = path.join(outDir, p.name + '.mp4');
+  const loudness = e.loudness === false ? null : (e.loudness ?? -16);
+  console.log('Stitching ' + segments.length + ' segment(s) → ' + outMp4);
+  stitch(segments, { build: p.build, output: outMp4, fps, loudness });
 
-const sizeMb = (fs.statSync(outMp4).size / 1048576).toFixed(1);
-console.log(`Exported: ${outMp4} (${sizeMb} MB)`);
+  const sizeMb = (fs.statSync(outMp4).size / 1048576).toFixed(1);
+  console.log(`Exported: ${outMp4} (${sizeMb} MB)`);
 
-if (fs.existsSync(p.coverJpg)) {
-  fs.copyFileSync(p.coverJpg, path.join(outDir, p.name + ' - cover.jpg'));
-  console.log('  cover copied');
+  if (fs.existsSync(p.coverJpg)) {
+    fs.copyFileSync(p.coverJpg, path.join(outDir, p.name + ' - cover.jpg'));
+    console.log('  cover copied');
+  }
+  const yt = e.youtube || {};
+  const txt = [
+    'TITLE', yt.title || e.title || p.name, '',
+    'DESCRIPTION', yt.description || '', '',
+    'TAGS', (yt.tags || []).join(', '), '',
+  ].join('\r\n');
+  fs.writeFileSync(path.join(outDir, 'youtube.txt'), '\ufeff' + txt, 'utf8');
+  console.log('Done (Incremental Remotion v2) -> ' + outDir);
 }
-const yt = e.youtube || {};
-const txt = [
-  'TITLE', yt.title || e.title || p.name, '',
-  'DESCRIPTION', yt.description || '', '',
-  'TAGS', (yt.tags || []).join(', '), '',
-].join('\r\n');
-fs.writeFileSync(path.join(outDir, 'youtube.txt'), '\ufeff' + txt, 'utf8');
-console.log('Done (Incremental Remotion v2) -> ' + outDir);
+
+renderSegments().then(publish).finally(() => {
+  try { fs.rmSync(renderTemp, { recursive: true, force: true }); } catch { /* Locked by Chromium. */ }
+}).catch(error => { console.error(error); process.exitCode = 1; });

@@ -9,7 +9,7 @@ const { cfg, slug, projectPaths } = require('../pipeline/lib.cjs');
 const { validate } = require('../pipeline/validate.cjs');
 const { readEdit, withEditLock, commitEdit } = require('../pipeline/project-edit.cjs');
 
-const { pinned, cachePath, sourceReferences } = require('../pipeline/storage-paths.cjs');
+const { pinned, cachePath, sourceReferences, withSourceLock } = require('../pipeline/storage-paths.cjs');
 
 const PORT = Number(process.env.STUDIO_PORT || 4747);
 const PUBLIC = path.join(__dirname, 'public');
@@ -94,11 +94,11 @@ const AUDIO_EXT = new Set(['.mp3', '.wav', '.m4a', '.ogg']);
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.mkv': 'video/x-matroska',
-  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp',
+  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.ico': 'image/x-icon',
   '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.ogg': 'audio/ogg',
 };
-const STATIC = new Map([['/', 'index.html'], ['/index.html', 'index.html'], ['/app.js', 'app.js'], ['/style.css', 'style.css']]);
-const MEDIA_EXT = new Set(Object.keys(MIME).filter((ext) => !['.html', '.js', '.css'].includes(ext)));
+const STATIC = new Map([['/', 'index.html'], ['/index.html', 'index.html'], ['/app.js', 'app.js'], ['/ai-script.js', 'ai-script.js'], ['/storyboard-view.js', 'storyboard-view.js'], ['/cover-editor.js', 'cover-editor.js'], ['/style.css', 'style.css']]);
+const MEDIA_EXT = new Set(Object.keys(MIME).filter((ext) => !['.html', '.js', '.css', '.ico'].includes(ext)));
 const DEVICE = /^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)/i;
 const HEALTH = { app: 'w1-studio', ok: true };
 
@@ -195,6 +195,28 @@ function authorizedPath(filename, folders = MEDIA_ROOTS) {
   return resolved;
 }
 
+const WORKER_CWD = path.join(__dirname, '..');
+
+function validateEditPaths(edit, project) {
+  const sourceRoots = [cfg.input, project.dir];
+  const check = (value, roots) => {
+    if (value == null || value === '') return value;
+    if (typeof value !== 'string' || (!path.isAbsolute(value) && path.parse(value).root)) {
+      throw new HttpError(403, 'Use a path inside the Studio folders.');
+    }
+    const file = path.isAbsolute(value) ? value : WORKER_CWD + path.sep + value;
+    const resolved = authorizedPath(file, roots);
+    if (path.relative(resolved, canonical(file))) {
+      throw new HttpError(403, 'This path resolves differently through a redirected folder.');
+    }
+    return resolved.replace(/\\/g, '/');
+  };
+
+  edit.source = check(edit.source, sourceRoots);
+  if (typeof edit.bgm === 'string') edit.bgm = check(edit.bgm, [...sourceRoots, BGM_DIR]);
+  else if (edit.bgm?.file != null) edit.bgm.file = check(edit.bgm.file, [...sourceRoots, BGM_DIR]);
+}
+
 function safeProject(name) {
   const p = projectPaths(safeName(name));
   const dir = authorizedPath(p.dir, [cfg.projects]);
@@ -221,12 +243,20 @@ function pickInput(name) {
 }
 
 const mb = (bytes) => +(bytes / 1048576).toFixed(1);
+const sizeCache = new Map();
 function dirSize(dir) {
+  const entry = sizeCache.get(dir);
+  if (entry && entry.expires > Date.now()) return entry.bytes;
+  const bytes = scanDirSize(dir);
+  sizeCache.set(dir, { bytes, expires: Date.now() + 30_000 });
+  return bytes;
+}
+function scanDirSize(dir) {
   let total = 0;
   try {
     for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
       const file = path.join(dir, item.name);
-      if (item.isDirectory()) total += dirSize(file);
+      if (item.isDirectory()) total += scanDirSize(file);
       else if (item.isFile()) total += fs.statSync(file).size;
     }
   } catch {}
@@ -291,6 +321,27 @@ function projectFiles(p) {
     youtubeTxt,
     voFiles,
   };
+}
+
+function aiScriptState(p) {
+  let aiDraft = null;
+  let aiNotes = '';
+  try {
+    const file = authorizedPath(path.join(p.review, 'ai-script-latest.json'), [cfg.projects]);
+    aiDraft = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {}
+  try {
+    const file = authorizedPath(path.join(p.review, 'ai-script-notes.txt'), [cfg.projects]);
+    aiNotes = fs.readFileSync(file, 'utf8').slice(0, 5000);
+  } catch {}
+  return { aiDraft, aiNotes };
+}
+
+function storyboardMeta(p) {
+  try {
+    const file = authorizedPath(path.join(p.review, 'storyboard', 'meta.json'), [cfg.projects]);
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch { return null; }
 }
 
 function snapshots(p) {
@@ -373,6 +424,11 @@ function stepsFor(action, name, opts) {
       return [pyStep('Auto-trimming silent pauses', 'trim_silence.py', ...args)];
     }
     case 'storyboard': return [nodeStep('Checking for problems', 'validate.cjs', name), nodeStep('Making storyboard preview', 'storyboard.cjs', name)];
+    case 'script': {
+      const notes = typeof opts.notes === 'string' ? opts.notes.trim() : '';
+      if (notes.length > 5000) throw new HttpError(400, 'Keep skeleton notes under 5,000 characters.');
+      return [pyStep('Reviewing cut frames with free OpenRouter vision', 'ai-script.py', dir, '--notes', notes)];
+    }
     case 'voice': return [pyStep('Generating voice-over & sound effects', 'sound.py', dir, ...(opts.revoice === true ? ['--revoice'] : []))];
     case 'cover': return [nodeStep('Building cover image', 'build-cover.cjs', name)];
     case 'render': return [
@@ -446,14 +502,15 @@ function finish(j, status, error) {
   j.status = status;
   j.error = error;
   j.ended = Date.now();
+  sizeCache.clear();
   state(j);
 }
 
-function startJob(action, project, opts) {
+function startJob(action, project, opts, preparedSteps) {
   if (shuttingDown || active(job)) throw new HttpError(409, 'Wait for the current task to finish or stop first.');
-  const steps = stepsFor(action, project, opts);
-  const titles = { check: 'Check for problems', highlights: 'Find highlight moments', 'trim-silence': 'Auto-trim silences', storyboard: 'Storyboard preview', voice: 'Voice-over', cover: 'Cover image', render: 'Make final video', new: 'Create project', fetch: 'Download from YouTube' };
-  const j = { id: ++jobSeq, action, title: titles[action], project, steps, step: -1, status: 'running',
+  const steps = preparedSteps || stepsFor(action, project, opts);
+  const titles = { check: 'Check for problems', highlights: 'Find highlight moments', 'trim-silence': 'Auto-trim silences', script: 'AI script suggestions', storyboard: 'Storyboard preview', voice: 'Voice-over', cover: 'Cover image', render: 'Make final video', new: 'Create project', fetch: 'Download from YouTube' };
+  const j = { id: ++jobSeq, action, title: action === 'daily-news' ? 'Render Daily News' : titles[action], project, steps, step: -1, status: 'running',
     progress: null, log: [], started: Date.now(), child: null };
   job = j;
   const runNext = () => {
@@ -468,7 +525,11 @@ function startJob(action, project, opts) {
       const secrets = readSecrets();
       const childEnv = { ...process.env, HF_HOME: cfg.hfCache || '', PYTHONIOENCODING: 'utf-8', FORCE_COLOR: '0' };
       if (secrets.geminiApiKey) childEnv.GEMINI_API_KEY = secrets.geminiApiKey;
-      child = spawn(step.cmd, step.args, { cwd: path.join(__dirname, '..'), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+      if (project && action !== 'new' && action !== 'daily-news') {
+        const p = safeProject(project);
+        validateEditPaths(readEdit(p.editPath).edit, p);
+      }
+      child = spawn(step.cmd, step.args, { cwd: WORKER_CWD, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
         env: childEnv });
     } catch (err) {
       addLog(j, '✖ ' + err.message);
@@ -600,7 +661,7 @@ async function serveFile(req, res, file) {
     const st = await fd.stat();
     if (!st.isFile()) throw new HttpError(404, 'File not found.');
     if (res.destroyed) return;
-    const type = MIME[path.extname(file).toLowerCase()];
+    const type = MIME[path.extname(file).toLowerCase()] || 'application/octet-stream';
     const headers = { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' };
     const range = req.method === 'GET' && req.headers.range ? parseRange(req.headers.range, st.size) : null;
     if (range === false) {
@@ -672,6 +733,13 @@ function currentRevision(p, expected) {
   return current;
 }
 
+STATIC.set('/daily-news.js', 'daily-news.js');
+STATIC.set('/w1-studio.ico', 'w1-studio.ico');
+const dailyNews = require('./daily-news.cjs')({ cfg, BGM_DIR, safeName, safeFilename, authorizedPath, readBody,
+  readSecrets, send, serveFile, HttpError,
+  rendering: name => active(job) && job.action === 'daily-news' && job.project.toLowerCase() === name.toLowerCase(),
+  startRender: (name,args) => startJob('daily-news', name, {}, [nodeStep('Audio, captions and Remotion', 'daily-news.cjs', ...args)]) });
+
 async function handle(req, res) {
   authorizeRequest(req);
   const url = new URL(req.url, 'http://localhost');
@@ -688,6 +756,7 @@ async function handle(req, res) {
   }
 
   const [api, a, b, c] = parts;
+  if (api === 'api' && a === 'daily-news') return dailyNews(req,res,parts.slice(2),url);
   if (api !== 'api' || parts.length > 4) throw new HttpError(404, 'Not found.');
   if (a === 'health' && !b && M === 'GET') return send(res, 200, HEALTH);
 
@@ -804,7 +873,7 @@ async function handle(req, res) {
         body.video = pickInput(body.video);
         name = safeName(slug(body.name || path.parse(body.video).name));
         if (fs.existsSync(safeProject(name).editPath)) throw new HttpError(409, 'A project with that name already exists.');
-      } else if (['check', 'highlights', 'trim-silence', 'storyboard', 'voice', 'cover', 'render'].includes(action)) {
+      } else if (['check', 'highlights', 'trim-silence', 'script', 'storyboard', 'voice', 'cover', 'render'].includes(action)) {
         const p = safeProject(body.project);
         if (!fs.existsSync(p.editPath)) throw new HttpError(404, 'Project not found.');
         name = p.name;
@@ -832,14 +901,19 @@ async function handle(req, res) {
       const { edit, revision } = readEdit(p.editPath);
       let highlights = null;
       try { highlights = JSON.parse(fs.readFileSync(path.join(p.review, 'highlights.json'), 'utf8')); } catch {}
-      return send(res, 200, { name: p.name, edit, revision, validation: validate(edit), files: projectFiles(p), snapshots: snapshots(p), highlights });
+      return send(res, 200, { name: p.name, edit, revision, validation: validate(edit), files: projectFiles(p), snapshots: snapshots(p), highlights, storyboardMeta: storyboardMeta(p), ...aiScriptState(p) });
     }
     if (c === 'edit' && M === 'PUT') {
       const { edit, expectedRevision } = await readBody(req);
       if (!edit || typeof edit !== 'object' || !Array.isArray(edit.clips)) throw new HttpError(400, 'This project must contain a clips list.');
+      validateEditPaths(edit, p);
       const validation = validate(edit);
-      const revision = await withEditLock(p.editPath, () =>
+      const saveEdit = () => withEditLock(p.editPath, () =>
         commitEdit(p.editPath, p.build, currentRevision(p, expectedRevision), edit, 'before-save'));
+      const revision = typeof edit.source === 'string' && edit.source
+        ? await withSourceLock(edit.source, saveEdit)
+        : await saveEdit();
+      sizeCache.clear();
       return send(res, 200, { ok: true, revision, validation, snapshots: snapshots(p) });
     }
     if (c === 'restore' && M === 'POST') {
@@ -853,6 +927,7 @@ async function handle(req, res) {
       const validation = validate(edit);
       const revision = await withEditLock(p.editPath, () =>
         commitEdit(p.editPath, p.build, currentRevision(p, expectedRevision), edit, 'before-restore'));
+      sizeCache.clear();
       return send(res, 200, { ok: true, edit, revision, validation, snapshots: snapshots(p) });
     }
     if (c === 'clean-info' && M === 'GET') {
@@ -878,6 +953,7 @@ async function handle(req, res) {
         if (deleteSource && (!info.source || info.source.sharedBy.length || info.source.unresolved.length)) {
           throw new HttpError(409, 'The source may be used by another project. Keep the source or check the other project files.');
         }
+        sizeCache.clear();
         const deleted = [];
         let freedMb = 0;
         // Delete optional targets first and project working dir (edit.json) LAST so locked-file failures stay retryable

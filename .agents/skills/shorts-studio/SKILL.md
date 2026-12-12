@@ -55,6 +55,28 @@ Never delete `output\` folders or `tools\` unless the user asks.
 - **Audio Loudness Target (Never Too Loud)**: Keep final exported loudness comfortable for YouTube Shorts (`mean_volume` around `-16 dB` to `-18 dB`, `max_volume` around `-2 dB` to `-4 dB`). Verify with `ffmpeg -af volumedetect` after export. Keep gameplay bed subtle (`~0.28`), VO clear (`~0.62`), and SFX crisp (`~0.45`).
 - **Incremental Segment Caching**: `render-remotion.cjs` automatically caches each clip segment by content hash in `projects\<name>\build\cache\` and stitches with `ffmpeg -c copy` so editing 1 segment only re-renders that segment instead of the whole video.
 - **Mandatory Champion / Agent Art on Cover**: NEVER leave a cover with only a blurry gameplay frame background when a champion/agent is featured. Always save the featured champion/agent splash art as `projects\<slug>\art.jpg` (matching the champion/skin played in the clip), set `cover.art: "art.jpg"` + `cover.artFocus`, and verify `cover.jpg` visually so the character is clearly visible and draws clicks.
+- **Signature ARAM Cover Style (`cover.style: "aram"`, Both 9:16 & 16:9 — Anti-Copycat Rules)**:
+  - For LoL ARAM / ARAM: Hỗn Loạn videos, set `"style": "aram"` in `edit.json -> cover` (defaults to exporting **both** vertical `1080x1920` -> `cover.jpg` and horizontal `1280x720` -> `cover-landscape.jpg`, or override via `"formats": ["vertical", "landscape"]` / `.\yt.ps1 cover <slug> -Format both`).
+  - **Keep the 4 high-CTR principles, NEVER clone `@kyza.youtube`'s layout** (NO fanned full-height rectangular augment cards on the left, NO pasted `∞` icons on cards, NO heavy cyan-purple foggy smoke around cards):
+    1. **Hextech Hexagonal Augment Strip (`cover.augments`)**: Crop or supply 1–3 augment icons (`{ "icon" | "crop", "tier": "silver"|"gold"|"prismatic", "label": "..." }`) rendered as sharp 6-sided Hextech medallions connected by `+` (`[Hex 1] + [Hex 2]`).
+    2. **Stat Callout Pill (`cover.stat`)**: Show 1–2 shocking numbers in a dark frosted glass pill (`{ "value": "10.38", "unit": "TỐC ĐÁNH", "sub": "4046 TỐC CHẠY", "tier": "prismatic" }`) instead of `∞` overlays.
+    3. **Proof Crop Box (`cover.proof`)**: Optionally crop the in-game stat HUD or 6-item build (`{ "image" | "crop", "tier" }`); in 16:9, it auto-docks bottom-right lifted above YouTube's timestamp badge.
+    4. **Short Poster Hook + Editorial Framing**: Champion splash art dominates the right side (16:9, `artFocus16x9`) or top half (9:16, `artFocus`) with crisp editorial contrast; keep headlines ultra-short (2–4 words max). Visually inspect both `cover.jpg` and `cover-landscape.jpg` before final delivery.
+- **Minimalist Explainer Style & `explainer` Voice Profile (Tech / Game Mechanics Deep-Dives)**:
+  - **Default Explainer Voice (`explainer`)**: Stored in `E:\CAPCUT export\tools\voices\explainer.wav` + `explainer.txt` (timbre-shifted original male voice retaining calm ~255 WPM explainer cadence). To use in any `edit.json`, simply set:
+    ```json
+    "voiceover": { "engine": "omnivoice", "voice": "explainer", "lines": [...] }
+    ```
+    (`sound.py` auto-loads `explainer.wav` and `explainer.txt` as `refText` for OmniVoice, and also works with `engine: "vieneu"`.)
+  - **5-Beat "Curiosity Ladder" Script Formula (~90–140s, ~250–260 WPM)**:
+    1. **Hook bằng sự kiện / nhân vật thật (0–15%)**: Mở thẳng bằng mốc thời gian + sự kiện thật, không chào hỏi → chốt câu hỏi dẫn nhập (*"Tại sao..."*).
+    2. **Giải thích cơ chế gốc bằng tương phản nhị phân (15–35%)**: *"Có thể bạn chưa biết..."* → đối lập dễ hiểu (*"không X ❌ → mà là Y ✅"*) → chỉ ra đúng nút thắt/vấn đề.
+    3. **Dẫn chứng thực tế (35–45%)**: Nêu 1–2 ví dụ lớn ngoài đời / trong game.
+    4. **Tự đặt câu hỏi phản biện thay người xem (45–75%)**: *"Tới đây bạn có thể thắc mắc..."* → 1 nguyên nhân cốt lõi + số liệu thật + cơ chế đối lập.
+    5. **Liên hệ xu hướng hiện tại + Chốt gọn 2 vế + CTA nhẹ (75–100%)**: Tóm công bằng 2 vế (*"X dùng cho A, Y dùng cho B"*) + 1 câu hỏi mở kêu gọi bình luận.
+  - **Delivery & Visual Rules (Minimalist Dark-Mode Motion Graphics)**:
+    - Câu cực ngắn (8–16 từ/nhịp, 1.5–3.5s/ý), điềm tĩnh không gào thét, giữ nguyên thuật ngữ tiếng Anh chuẩn.
+    - Nền đen tuyệt đối (`#000000`), mỗi cảnh chỉ **1 sơ đồ duy nhất** (hộp UI bo góc viền mảnh xanh ngọc/vàng/cam, mũi tên & số đếm chạy khớp từng chữ đang đọc, highlight từ khóa trong trích dẫn), phụ đề 1 dòng gọn ở đáy kiểu karaoke (chữ chưa đọc xám mờ, chữ đang đọc sáng trắng).
 - **YouTube Title Formula (always apply in `youtube.txt`)**: Use `Từ khóa chính` (chủ thể/tướng/chủ đề) + 1 of 6 viral triggers: (1) Cảm xúc mạnh, (2) Câu hỏi (Tại sao / Làm sao), (3) Xu hướng/Trending, (4) Đánh vào nỗi đau/cảm xúc (Sến/Relatable), (5) Sốc/Bất ngờ, (6) Khuyết/Bỏ lửng tạo tò mò. Keep Shorts titles punchy (< 80 chars) with `#shorts`.
 - Keep all media, caches and exports on E: (`studio.config.json`); never write them to C:.
 - Don't touch `E:\CAPCUT export\CapCut Drafts`.

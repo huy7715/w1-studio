@@ -53,20 +53,24 @@ function writeEdit(file, edit) {
 }
 
 // A Windows named pipe has a single listening owner and is released by the OS on exit.
-async function withEditLock(file, work) {
+async function withNamedLock(prefix, identity, work, busyMessage = 'Another process is updating this resource. Try again.') {
   const net = require('node:net');
-  const identity = fs.realpathSync.native(path.dirname(file));
   const key = revisionOf(Buffer.from(process.platform === 'win32' ? identity.toLowerCase() : identity));
-  const endpoint = process.platform === 'win32' ? '\\\\.\\pipe\\w1-edit-' + key :
-    path.join(require('node:os').tmpdir(), 'w1-edit-' + key.slice(0, 32) + '.sock');
+  const endpoint = process.platform === 'win32' ? '\\\\.\\pipe\\' + prefix + key :
+    path.join(require('node:os').tmpdir(), prefix + key.slice(0, 32) + '.sock');
   const lock = net.createServer((socket) => socket.destroy());
   await new Promise((resolve, reject) => {
     lock.once('error', (err) => reject(err.code === 'EADDRINUSE' || err.code === 'EACCES'
-      ? Object.assign(new Error('Another process is updating this project. Try again.'), { status: 409 }) : err));
+      ? Object.assign(new Error(busyMessage), { status: 409 }) : err));
     lock.listen(endpoint, resolve);
   });
-  try { return work(); }
+  try { return await work(); }
   finally { await new Promise((resolve) => lock.close(resolve)); }
+}
+
+async function withEditLock(file, work) {
+  const identity = fs.realpathSync.native(path.dirname(file));
+  return withNamedLock('w1-edit-', identity, work, 'Another process is updating this project. Try again.');
 }
 
 function commitEdit(file, build, current, edit, tag) {
@@ -74,7 +78,7 @@ function commitEdit(file, build, current, edit, tag) {
   return writeEdit(file, edit);
 }
 
-module.exports = { readEdit, saveSnapshot, writeEdit, commitEdit, withEditLock };
+module.exports = { readEdit, saveSnapshot, writeEdit, commitEdit, withEditLock, withNamedLock };
 
 if (require.main === module) {
   (async () => {

@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { cfg, projectPaths } = require('./lib.cjs');
-const { readEdit, withEditLock } = require('./project-edit.cjs');
+const { readEdit, withEditLock, withNamedLock } = require('./project-edit.cjs');
 
 function refused(message) {
   return Object.assign(new Error(message), { status: 403 });
@@ -55,7 +55,25 @@ function sourceReferences(project, source) {
   return { sharedBy, unresolved };
 }
 
-module.exports = { pinned, checkedProject, cachePath, sourceReferences };
+function canonicalSourceIdentity(source) {
+  const resolved = path.resolve(source);
+  try {
+    return fs.realpathSync.native(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+async function withSourceLock(source, work) {
+  return withNamedLock(
+    'w1-source-',
+    canonicalSourceIdentity(source),
+    work,
+    'This source video is in use by another project operation. Try again.'
+  );
+}
+
+module.exports = { pinned, checkedProject, cachePath, sourceReferences, withSourceLock };
 
 if (require.main === module) {
   (async () => {
@@ -69,7 +87,7 @@ if (require.main === module) {
     const p = checkedProject(name);
     if (action === 'project') return;
     if (action !== 'clean') throw new Error('Unknown operation.');
-    await withEditLock(p.editPath, () => {
+    await withEditLock(p.editPath, async () => {
       const cache = cachePath(name);
       const output = flags.includes('output') ? pinned(path.join(cfg.output, name)) : null;
       if (flags.includes('source')) {
@@ -77,10 +95,13 @@ if (require.main === module) {
         if (typeof source === 'string' && path.isAbsolute(source) &&
             !path.relative(path.dirname(source), cfg.input) && fs.existsSync(source)) {
           const file = pinned(source);
-          if (!fs.statSync(file).isFile()) throw refused('Expected a regular source video.');
-          const { sharedBy, unresolved } = sourceReferences(name, file);
-          if (sharedBy.length || unresolved.length) console.log('Kept source. Check references in: ' + [...sharedBy, ...unresolved].join(', '));
-          else fs.unlinkSync(file);
+          await withSourceLock(file, () => {
+            if (!fs.existsSync(file)) return;
+            if (!fs.statSync(file).isFile()) throw refused('Expected a regular source video.');
+            const { sharedBy, unresolved } = sourceReferences(name, file);
+            if (sharedBy.length || unresolved.length) console.log('Kept source. Check references in: ' + [...sharedBy, ...unresolved].join(', '));
+            else fs.unlinkSync(file);
+          });
         }
       }
       for (const target of [output, cache, p.dir].filter(Boolean)) fs.rmSync(target, { recursive: true, force: true });

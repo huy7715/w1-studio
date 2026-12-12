@@ -5,6 +5,7 @@ when their text/voice/limit changed (tracked in media/vo-manifest.json) or with 
 from fractions import Fraction
 import json
 from pathlib import Path
+import shutil
 import sys
 import subprocess
 import tempfile
@@ -192,25 +193,28 @@ def sound_effects(directory=None):
         scrape[sl] = sound * np.sin(np.pi * clock / duration) ** 2
     wav('FX rewind', scrape, .31, out_dir)
 
-    # Sync any custom user SFX files from tools/sfx/ into project media/
+    # Override built-in synthesized SFX with real curated files from tools/sfx/ (and tools/sfx/trending/)
     if directory is None:
         cfg_file = Path(__file__).resolve().parents[1] / 'studio.config.json'
         if cfg_file.is_file():
             cfg = json.loads(cfg_file.read_text(encoding='utf-8'))
             sfx_lib = Path(cfg['root']) / 'tools' / 'sfx'
-            if sfx_lib.is_dir():
-                for item in sfx_lib.iterdir():
+            scan_dirs = [d for d in (sfx_lib, sfx_lib / 'trending') if d.is_dir()]
+            for folder in scan_dirs:
+                for item in sorted(folder.iterdir()):
                     if not item.is_file() or item.suffix.lower() not in ('.wav', '.mp3', '.ogg', '.m4a'):
                         continue
                     stem = item.stem[3:] if item.stem.startswith('FX ') else item.stem
                     dest = out_dir / f'FX {stem}.wav'
-                    if dest.is_file() and item.stem.startswith('FX '):
-                        continue  # Already generated built-in SFX
-                    subprocess.run([
-                        cfg['ffmpeg'], '-y', '-hide_banner', '-loglevel', 'error',
-                        '-i', str(item), '-ar', str(RATE), '-ac', '2', '-c:a', 'pcm_s16le', str(dest)
-                    ], check=True)
-                    print('  FX', stem, '(custom)', flush=True)
+                    if item.suffix.lower() == '.wav':
+                        shutil.copy2(item, dest)
+                    else:
+                        subprocess.run([
+                            cfg['ffmpeg'], '-y', '-hide_banner', '-loglevel', 'error',
+                            '-i', str(item), '-ar', str(RATE), '-ac', '2', '-c:a', 'pcm_s16le', str(dest)
+                        ], check=True)
+                    tag = 'trending' if folder.name == 'trending' else 'real'
+                    print('  FX', stem, f'({tag})', flush=True)
 
 
 def time_stretch(x, speed):
@@ -254,17 +258,21 @@ def save_voice_line(line, samples, sr, directory):
 
 def voiceover(force):
     vo = EDIT.get('voiceover') or {}
-    engine = vo.get('engine', 'vieneu')
+    engine = vo.get('engine', 'omnivoice')
     if engine not in ('vieneu', 'omnivoice'):
         raise ValueError(f'Unknown voiceover engine: {engine}')
     config = json.loads((Path(__file__).resolve().parents[1] / 'studio.config.json').read_text(encoding='utf-8'))
     tool_root = Path(config['root']) / 'tools'
     model = vo.get('model', 'k2-fsa/OmniVoice') if engine == 'omnivoice' else vo.get('mode', 'v3nano')
-    voice = vo.get('voice', 'Minh Quân')
+    voice = vo.get('voice', 'w1play_main')
     ref = vo.get('refAudio')
+    default_ref_text = vo.get('refText')
     custom = tool_root / 'voices' / f'{voice}.wav'
     if not ref and custom.is_file():
         ref = str(custom)
+        custom_txt = custom.with_suffix('.txt')
+        if not default_ref_text and custom_txt.is_file():
+            default_ref_text = custom_txt.read_text(encoding='utf-8').strip() or None
     if ref and engine == 'omnivoice':
         ref = str((PROJECT / ref).resolve(strict=True))
 
@@ -276,7 +284,7 @@ def voiceover(force):
     for line in lines:
         name = line['name']
         text_limit = [line['text'], line.get('maxSeconds')]
-        transcript = line.get('refText', vo.get('refText')) if engine == 'omnivoice' else None
+        transcript = line.get('refText', default_ref_text) if engine == 'omnivoice' else None
         instruct = line.get('instruct', vo.get('instruct')) if engine == 'omnivoice' else None
         key = json.dumps([engine, model, voice, ref, transcript, instruct, *text_limit], ensure_ascii=False)
         keys[name] = key

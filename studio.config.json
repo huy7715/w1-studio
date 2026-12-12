@@ -2,10 +2,21 @@
   "root": "E:/CAPCUT export",
   "filmcraft": "F:/Craft_github/FilmCraft/filmcraft-cli.exe",
   "photocraft": "F:/Craft_github/PhotoCraft/photocraft-cli.exe",
+  "effectcraft": "F:/Craft_github/EffectCraft/effectcraft-cli.exe",
   "python": "E:/CAPCUT export/tools/python/Scripts/python.exe",
+  "rembg": "E:/CAPCUT export/tools/python/Scripts/rembg.exe",
+  "u2netHome": "E:/CAPCUT export/tools/u2net",
   "hfCache": "E:/CAPCUT export/tools/hf-cache",
   "ffmpeg": "E:/CAPCUT export/tools/ffmpeg/bin/ffmpeg.exe",
   "ffprobe": "E:/CAPCUT export/tools/ffmpeg/bin/ffprobe.exe",
   "remotion": "E:/CAPCUT export/tools/remotion",
-  "omnivoicePython": "E:/CAPCUT export/tools/omnivoice-env/Scripts/python.exe"
+  "omnivoicePython": "E:/CAPCUT export/tools/omnivoice-env/Scripts/python.exe",
+  "postProcess": {
+    "effectcraft": {
+      "dailyNews": true,
+      "gameplay": false,
+      "gpu": true,
+      "bitrateKbps": 10000
+    }
+  }
 }

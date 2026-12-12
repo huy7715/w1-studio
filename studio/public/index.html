@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>W1 Studio</title>
+  <link rel="icon" href="/w1-studio.ico">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -27,6 +28,7 @@
   <div class="layout">
     <aside class="sidebar">
       <button class="btn primary block" id="newBtn">＋ New video</button>
+      <button class="btn block" id="dailyNewsBtn" aria-controls="dailyWorkspace" aria-expanded="false">📰 Daily News</button>
       <h3>Your projects</h3>
       <div id="projectList" class="project-list"></div>
       <div class="sidebar-foot">
@@ -48,6 +50,7 @@
         <button class="btn primary" onclick="openNewDialog()">Start a new video</button>
       </div>
     </main>
+    <main id="dailyWorkspace" class="main hidden" aria-label="Daily News"></main>
   </div>
 
   <!-- New video dialog -->
@@ -142,6 +145,7 @@
       <li><b>Times</b>: “Source time” is where the moment is in the original video (minutes:seconds). “Plays at” is when it appears in your Short.</li>
       <li><b>Shortcuts</b>: <code>Ctrl+S</code> Save · <code>Ctrl+Z</code> / <code>Ctrl+Y</code> Undo / Redo · On Clips tab: <code>Space</code> Play/Pause, <code>I</code> Set In, <code>O</code> Set Out, <code>← / →</code> ±1s.</li>
       <li><b>AI Vision (optional)</b>: Paste your free Gemini API key under <b>⚙ API Key</b> to scan videos visually even when out of IDE tokens.</li>
+      <li><b>AI script suggestions</b>: In Text &amp; voice, add skeleton notes and ask FCC/OpenRouter to suggest lines from one still frame per saved cut. Review each suggestion before using it.</li>
       <li><b>Problems</b> panel tells you in plain words what to fix (e.g. Short longer than 3 minutes / 180s, voice lines overlapping, title too long).</li>
       <li><b>Make video</b> only re-renders the parts you changed, so small fixes take seconds, not minutes. Audio is levelled automatically so it is never too loud.</li>
       <li>Keep the black “W1 Studio” window open while you work — closing it stops the Studio.</li>
@@ -149,7 +153,14 @@
     <div class="dialog-actions"><span class="spacer"></span><button class="btn primary" onclick="helpDialog.close()">Got it</button></div>
   </dialog>
 
+  <!-- Storyboard Lightbox -->
+  <dialog id="sbLightbox" class="dialog sb-lightbox"></dialog>
+
   <div id="toast" class="toast hidden"></div>
+  <script src="/ai-script.js"></script>
+  <script src="/storyboard-view.js"></script>
+  <script src="/cover-editor.js"></script>
   <script src="/app.js"></script>
+  <script src="/daily-news.js"></script>
 </body>
 </html>
