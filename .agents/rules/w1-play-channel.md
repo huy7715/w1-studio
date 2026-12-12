@@ -20,3 +20,11 @@
 5. **Final 5 Seconds Comment & Sub Hook:** Always end with 1 specific, debatable question tied to the match (to break 0-comment pattern) + a natural reason to subscribe.
 6. **TFT Cover Art Rule:** Always match the exact **TFT set/trait skin** of the carry champion (upscaled/HD, never blurry or base LoL skin when TFT uses a themed skin).
 7. **Live Titles & Thumbnails:** Use challenge/goal-driven titles (never generic diary titles) + dedicated high-contrast Live thumbnails to lift Live CTR from `0.5%` to `2%+`.
+
+## Mandatory 2-Gate Human Approval (NEVER Auto-Publish)
+1. **Gate 1 — Storyboard & Script Approval (Before Render):** Always run `.\yt.ps1 storyboard <slug>` and present `storyboard.jpg`, clip plan, audio/coaching isolation plan, and cover concept for user approval BEFORE running `build -Remotion`.
+2. **Gate 2 — Final QA Approval (Before YouTube Upload):** NEVER run `.\yt.ps1 upload` automatically after rendering. Always deliver a concise QA pack first:
+   - Clickable links to `<slug>.mp4`, `<slug> - cover.jpg`, and `youtube.txt`
+   - Verified metrics: duration (`50–90s` for Shorts), `volumedetect` loudness (`mean_volume`, `max_volume`), zero VO/Discord overlap check, and exact title/tags preview.
+   - Wait for explicit user approval (`"OK"` / `"duyệt"` / `"upload đi"`) before uploading.
+3. **Always Upload as `private` by Default:** Even after approval, upload with `-Privacy private` unless the user explicitly asks for `unlisted`/`public`/`-PublishAt`, so the user can do a final 15-second check in YouTube Studio, attach a **Related Video**, and schedule for `18:30`.
