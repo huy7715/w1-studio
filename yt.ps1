@@ -18,14 +18,22 @@ param(
   [string]$Section,
   [string]$Cookies,
   [string]$Mode = 'game',
-  [string]$Format
+  [string]$Format,
+  [ValidateSet('private', 'unlisted', 'public')][string]$Privacy = 'private',
+  [string]$PublishAt,
+  [switch]$NoThumbnail,
+  [switch]$DryRun,
+  [switch]$Auth,
+  [switch]$Status
 )
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
 $conf = Get-Content (Join-Path $here 'studio.config.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $root = $conf.root
 $dirs = @{ input = "$root\input"; output = "$root\output"; projects = "$root\projects" }
-foreach ($d in $dirs.Values) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
+if ($Command -ne 'upload') {
+  foreach ($d in $dirs.Values) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
+}
 
 $stageTimeoutSec = if ($env:W1_STAGE_TIMEOUT_SEC -and ($env:W1_STAGE_TIMEOUT_SEC -as [int]) -gt 0) { [int]$env:W1_STAGE_TIMEOUT_SEC } else { 1800 }
 
@@ -155,6 +163,22 @@ switch ($Command) {
   'timeline' { Need-Target; Run-Node 'build-timeline.cjs' $Target }
   'cover' { Need-Target; if ($Format) { Run-Node 'build-cover.cjs' $Target '--format' $Format } else { Run-Node 'build-cover.cjs' $Target } }
   'export' { Need-Target; Run-Node 'export.cjs' $Target }
+  'upload' {
+    if ($Auth -or $Status) {
+      if (($Auth -and $Status) -or $Target -or $DryRun -or $NoThumbnail -or $PublishAt -or $PSBoundParameters.ContainsKey('Privacy')) {
+        throw 'Use -Auth or -Status on its own.'
+      }
+      if ($Status) { Run-Node 'youtube-upload.cjs' '--status' }
+      else { Run-Node 'youtube-upload.cjs' '--auth' }
+    } else {
+      Need-Target
+      $a = @($Target, '--privacy', $Privacy.ToLowerInvariant())
+      if ($PublishAt) { $a += @('--publish-at', $PublishAt) }
+      if ($NoThumbnail) { $a += '--no-thumbnail' }
+      if ($DryRun) { $a += '--dry-run' }
+      Run-Node 'youtube-upload.cjs' @a
+    }
+  }
   'build' {
     Need-Target
     Write-Host '[1/4] Sound + voice-over' -ForegroundColor Cyan
@@ -198,6 +222,11 @@ YouTube Shorts studio  (data lives in E:\CAPCUT export)
   .\yt.ps1 build <project> -Remotion      sound -> cover -> incremental Remotion render -> output\  (recommended)
   .\yt.ps1 build <project> [-Revoice]     legacy FilmCraft path: sound -> timeline -> cover -> export
   .\yt.ps1 sound|captions|cover|remotion|timeline|export <project>   run one step
+  .\yt.ps1 upload -Status                 check YouTube OAuth files and location
+  .\yt.ps1 upload -Auth                   connect your YouTube channel in the browser
+  .\yt.ps1 upload <project> [-Privacy private|unlisted|public] [-NoThumbnail] [-DryRun]
+        [-PublishAt 2030-01-01T12:00:00Z] upload the last export (private by default, private until scheduled time)
+                                          -DryRun previews files and metadata offline
   .\yt.ps1 clean <project> [-Output] [-Source] [-All]  delete working files (+ output / source / all)
 
 Edit decisions live in projects\<project>\edit.json (see templates\edit.template.json).

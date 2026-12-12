@@ -53,6 +53,25 @@
     <main id="dailyWorkspace" class="main hidden" aria-label="Daily News"></main>
   </div>
 
+  <template id="youtubeControls">
+    <div class="stepcard">
+      <div class="n">4</div>
+      <div class="txt" style="min-width:0">
+        <b>Upload the last export</b>
+        <span id="youtubeHint" role="status" style="overflow-wrap:anywhere">Checking YouTube setup…</span>
+        <div class="add-row" role="group" aria-label="Upload YouTube" aria-describedby="youtubeHint">
+          <select id="youtubePrivacy" aria-label="YouTube privacy" style="width:auto">
+            <option value="private">Private</option>
+            <option value="unlisted">Unlisted</option>
+            <option value="public">Public</option>
+          </select>
+          <button class="btn" id="youtubeUpload" disabled>Upload YouTube</button>
+          <button class="btn small ghost" id="youtubeConnect" disabled>Connect YouTube</button>
+        </div>
+      </div>
+    </div>
+  </template>
+
   <!-- New video dialog -->
   <dialog id="newDialog" class="dialog">
     <form method="dialog" id="newForm">

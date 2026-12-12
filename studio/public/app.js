@@ -1088,6 +1088,46 @@ function tabPublish() {
 }
 
 // ---------- tab: preview & make ----------
+async function refreshYouTube() {
+  const hint = $('#youtubeHint');
+  if (!hint) return;
+  const connect = $('#youtubeConnect');
+  const upload = $('#youtubeUpload');
+  upload.dataset.ready = 'false';
+  connect.disabled = upload.disabled = true;
+  try {
+    const { hasClientSecret, hasToken, oauthDir } = await api('GET', '/api/youtube/status');
+    if (hint !== $('#youtubeHint')) return;
+    if (!hasClientSecret) {
+      hint.textContent = 'Enable YouTube Data API v3 and save your Desktop OAuth client as client_secret.json in ' + oauthDir;
+      connect.textContent = 'Check setup';
+      connect.onclick = refreshYouTube;
+    } else {
+      hint.textContent = !hasToken ? 'Connect your channel to upload from Studio.'
+        : !S.data.files.video ? 'YouTube connected. Make the final video first.'
+        : 'YouTube connected. Export again to include newer edits.';
+      connect.textContent = hasToken ? 'Reconnect' : 'Connect YouTube';
+      connect.onclick = () => startYouTubeJob('/api/youtube/auth');
+      upload.dataset.ready = String(hasToken && !!S.data.files.video);
+    }
+  } catch (err) {
+    hint.textContent = err.message;
+    connect.textContent = 'Retry';
+    connect.onclick = refreshYouTube;
+  }
+  updateJobButtons();
+}
+
+async function startYouTubeJob(url, body) {
+  try {
+    const job = await api('POST', url, body);
+    // The live stream may already have delivered newer log lines.
+    if (!S.job || S.job.id < job.id) onJobState(job);
+    $('#logDrawer').classList.remove('hidden');
+    renderLog();
+  } catch (err) { toast(err.message, 'err'); }
+}
+
 function tabMake() {
   const f = S.data.files, v = S.validation;
   const busy = !S.connected || jobBusy();
@@ -1117,11 +1157,18 @@ function tabMake() {
             <div class="add-row" style="justify-content:center"><button class="btn" id="openOut">Open output folder</button></div>`
             : '<p class="hint">Not made yet. Click “Make video” when the checks pass.</p>'}
         </div>
-        ${f.video ? `<div class="card"><h2>Upload to YouTube</h2><p class="hint">Copy each part into YouTube Studio.</p>
+        ${f.video ? `<div class="card"><h2>YouTube upload text</h2>
           <div class="add-row"><button class="btn small" data-copy="title">Copy title</button><button class="btn small" data-copy="description">Copy description</button><button class="btn small" data-copy="tags">Copy tags</button></div>
           <div class="copybox" style="margin-top:10px"><pre>${esc(f.youtubeTxt || '')}</pre></div></div>` : ''}
       </div>
     </div>`;
+  $('.steps-list').append($('#youtubeControls').content.cloneNode(true));
+  $('#youtubeUpload').onclick = () => {
+    const privacy = $('#youtubePrivacy').value;
+    if (privacy === 'public' && !confirm('Publish the last export of ' + S.name + ' publicly on YouTube?')) return;
+    startYouTubeJob('/api/projects/' + encodeURIComponent(S.name) + '/upload-youtube', { privacy });
+  };
+  refreshYouTube();
   $$('[data-run]').forEach((b) => b.onclick = () => runJob(b.dataset.run, { revoice: $('#optRevoice')?.checked, noCache: $('#optNoCache')?.checked }));
   const oo = $('#openOut'); if (oo) oo.onclick = () => api('POST', '/api/open', { path: f.video.path }).catch((err) => toast(err.message, 'err'));
   $$('[data-copy]').forEach((b) => b.onclick = () => {
@@ -1185,6 +1232,12 @@ async function runJob(action, opts = {}) {
 }
 function updateJobButtons() {
   const blocked = !S.connected || jobBusy();
+  const upload = $('#youtubeUpload');
+  if (upload) {
+    upload.disabled = blocked || upload.dataset.ready !== 'true';
+    $('#youtubePrivacy').disabled = blocked;
+    $('#youtubeConnect').disabled = blocked || !$('#youtubeConnect').onclick;
+  }
   $$('[data-run]').forEach((b) => b.disabled = blocked || (b.dataset.run === 'render' && !S.validation?.ok));
   $('#jobCancel').disabled = !S.connected;
   $('#newGo').disabled = blocked || ($('#newForm').dataset.tab === 'file' && !$('#videoSelect').value);
@@ -1225,6 +1278,7 @@ function setProgress(p) {
 async function jobFinished(j) {
   if (j.status === 'failed') { toast(j.error || 'Something went wrong — see details.', 'err'); $('#logDrawer').classList.remove('hidden'); }
   if (j.status === 'done') toast(`${j.title} finished ✓`, 'ok');
+  if (j.action === 'youtube-auth' || j.action === 'upload-youtube') return refreshYouTube();
   if (j.action === 'daily-news') {
     window.dispatchEvent(new CustomEvent('daily-render-finished', {detail:j}));
     return;

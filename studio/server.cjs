@@ -7,6 +7,7 @@ const { pipeline } = require('node:stream');
 const { StringDecoder } = require('node:string_decoder');
 const { cfg, slug, projectPaths } = require('../pipeline/lib.cjs');
 const { validate } = require('../pipeline/validate.cjs');
+const { youtubeStatus, uploadOptions } = require('../pipeline/youtube-upload.cjs');
 const { readEdit, withEditLock, commitEdit } = require('../pipeline/project-edit.cjs');
 
 const { pinned, cachePath, sourceReferences, withSourceLock } = require('../pipeline/storage-paths.cjs');
@@ -509,7 +510,8 @@ function finish(j, status, error) {
 function startJob(action, project, opts, preparedSteps) {
   if (shuttingDown || active(job)) throw new HttpError(409, 'Wait for the current task to finish or stop first.');
   const steps = preparedSteps || stepsFor(action, project, opts);
-  const titles = { check: 'Check for problems', highlights: 'Find highlight moments', 'trim-silence': 'Auto-trim silences', script: 'AI script suggestions', storyboard: 'Storyboard preview', voice: 'Voice-over', cover: 'Cover image', render: 'Make final video', new: 'Create project', fetch: 'Download from YouTube' };
+  const titles = { check: 'Check for problems', highlights: 'Find highlight moments', 'trim-silence': 'Auto-trim silences', script: 'AI script suggestions', storyboard: 'Storyboard preview', voice: 'Voice-over', cover: 'Cover image', render: 'Make final video', new: 'Create project', fetch: 'Download from YouTube',
+    'youtube-auth': 'Connect YouTube', 'upload-youtube': 'Upload YouTube' };
   const j = { id: ++jobSeq, action, title: action === 'daily-news' ? 'Render Daily News' : titles[action], project, steps, step: -1, status: 'running',
     progress: null, log: [], started: Date.now(), child: null };
   job = j;
@@ -760,6 +762,16 @@ async function handle(req, res) {
   if (api !== 'api' || parts.length > 4) throw new HttpError(404, 'Not found.');
   if (a === 'health' && !b && M === 'GET') return send(res, 200, HEALTH);
 
+  if (a === 'youtube' && !c) {
+    if (M === 'GET' && b === 'status') return send(res, 200, youtubeStatus());
+    if (M === 'POST' && b === 'auth') {
+      if (req.headers['transfer-encoding'] || Number(req.headers['content-length'])) await readBody(req);
+      return send(res, 200, startJob('youtube-auth', null, {}, [
+        nodeStep('Approve access in your browser', 'youtube-upload.cjs', '--auth'),
+      ]));
+    }
+  }
+
   if (a === 'status' && !b && M === 'GET') {
     fs.mkdirSync(folderRoot(cfg.input), { recursive: true });
     fs.mkdirSync(folderRoot(cfg.projects), { recursive: true });
@@ -897,6 +909,17 @@ async function handle(req, res) {
   if (a === 'projects' && b) {
     const p = safeProject(b);
     if (!fs.existsSync(p.editPath)) throw new HttpError(404, 'Project not found: ' + p.name);
+    if (c === 'upload-youtube' && M === 'POST') {
+      const body = await readBody(req);
+      let opts;
+      try { opts = uploadOptions(body); } catch (err) { throw new HttpError(400, err.message); }
+      const args = [p.name, '--privacy', opts.privacy];
+      if (opts.publishAt) args.push('--publish-at', opts.publishAt);
+      if (opts.noThumbnail) args.push('--no-thumbnail');
+      return send(res, 200, startJob('upload-youtube', p.name, opts, [
+        nodeStep('Uploading ' + p.name + '.mp4', 'youtube-upload.cjs', ...args),
+      ]));
+    }
     if (!c && M === 'GET') {
       const { edit, revision } = readEdit(p.editPath);
       let highlights = null;
