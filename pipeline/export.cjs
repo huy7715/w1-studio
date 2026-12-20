@@ -2,8 +2,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { cfg, project, fc, probe } = require('./lib.cjs');
+const { cfg, project, fc } = require('./lib.cjs');
 const { withNamedLock } = require('./project-edit.cjs');
+const { assertValidMedia, probeMedia } = require('./media-probe.cjs');
 
 (async () => {
   const p = project(process.argv[2]);
@@ -29,8 +30,8 @@ const { withNamedLock } = require('./project-edit.cjs');
       const preset = e.export?.preset ?? (seq.height > seq.width ? 'YouTube Shorts 1080\u00d71920' : 'YouTube 1080p Full HD');
       console.log(`Exporting with "${preset}" ...`);
       fc(['--project', p.fcproj, 'export', tempMp4, '--preset', preset], { stdio: ['ignore', 'ignore', 'inherit'] });
-      const info = probe(tempMp4);
-      if (!info.seconds || !fs.statSync(tempMp4).size) throw new Error('Exported MP4 failed validation: ' + tempMp4);
+      const requireAudio = Boolean(e.voiceover?.lines?.length || e.sfx?.length || e.bgm || probeMedia(e.source).audio);
+      const info = assertValidMedia(tempMp4, { requireAudio });
 
       const hasCover = fs.existsSync(p.coverJpg);
       if (hasCover) fs.copyFileSync(p.coverJpg, tempCover);
@@ -56,7 +57,7 @@ const { withNamedLock } = require('./project-edit.cjs');
       }
       fs.renameSync(tempTxt, txtDest);
 
-      console.log(`  ${mp4}\n  ${info.width}x${info.height} @ ${info.fps}fps, ${info.seconds.toFixed(2)}s, ${(fs.statSync(mp4).size / 1048576).toFixed(1)} MB`);
+      console.log(`  ${mp4}\n  ${info.width}x${info.height} @ ${info.fps}fps, ${info.duration.toFixed(2)}s, ${(fs.statSync(mp4).size / 1048576).toFixed(1)} MB`);
       console.log('Done -> ' + out);
     } finally {
       for (const f of temps) {

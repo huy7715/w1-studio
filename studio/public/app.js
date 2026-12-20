@@ -76,6 +76,11 @@ async function loadStatus() {
   if (dot) dot.classList.toggle('ok', !!S.status.geminiConfigured);
   renderSidebar();
 }
+function isLandscape(edit) {
+  return (edit?.sequence?.width ?? 1080) > (edit?.sequence?.height ?? 1920);
+}
+window.isLandscape = isLandscape;
+
 function renderSidebar() {
   const list = $('#projectList');
   const ps = S.status.projects;
@@ -84,7 +89,7 @@ function renderSidebar() {
   list.innerHTML = ps.map((p) => `
     <div class="project ${p.name === S.name ? 'active' : ''}" data-name="${esc(p.name)}">
       <div class="pname">${esc(p.name)}</div>
-      <div class="pmeta"><span class="badge ${p.state}">${label[p.state]}</span>${p.seconds ? `<span>${p.seconds.toFixed(0)}s</span>` : ''}
+      <div class="pmeta"><span class="badge">${p.isLandscape ? '16:9' : '9:16'}</span><span class="badge ${p.state}">${label[p.state]}</span>${p.seconds ? `<span>${p.seconds.toFixed(0)}s</span>` : ''}
       ${p.problems ? `<span class="badge err">${p.problems} to fix</span>` : ''}</div>
     </div>`).join('');
   $$('.project', list).forEach((el) => el.onclick = () => openProject(el.dataset.name));
@@ -95,6 +100,7 @@ let projectRequest = 0;
 let editGeneration = 0;
 async function openProject(name, keepTab = false) {
   if (window.dailyNewsLeave && !window.dailyNewsLeave()) return;
+  if (window.livestreamLeave && !window.livestreamLeave()) return;
   if (S.dirty && !confirm('You have unsaved changes. Discard them and open the saved version?')) return;
   const request = ++projectRequest;
   const currentName = S.name;
@@ -240,10 +246,12 @@ function updateSaveState() {
 function renderProject() {
   const e = S.edit, f = S.data.files;
   const tabs = [['clips', 'Clips'], ['text', 'Text & voice'], ['publish', 'Cover & YouTube'], ['make', 'Preview & make video'], ['history', 'History']];
+  const land = isLandscape(e);
   $('#main').innerHTML = `
     <div class="phead">
       <div><h1>${esc(S.name)}</h1><div class="sub">${esc((e.youtube && e.youtube.title) || e.title || '')}</div></div>
       <span class="spacer"></span>
+      <button class="btn ghost small" id="toggleFormatBtn" title="Chuyển giữa Short 9:16 và Video dài 16:9">${land ? '📺 16:9 Video dài' : '📱 9:16 Short'}</button>
       <span id="saveState" class="save-state"></span>
       <button class="btn ghost small" id="undoBtn" title="Undo (Ctrl+Z)">↶ Undo</button>
       <button class="btn ghost small" id="redoBtn" title="Redo (Ctrl+Y)">↷ Redo</button>
@@ -258,6 +266,17 @@ function renderProject() {
   $$('.tabs button[data-tab]').forEach((b) => b.onclick = () => { S.tab = b.dataset.tab; renderProject(); });
   $('#undoBtn').onclick = doUndo;
   $('#redoBtn').onclick = doRedo;
+  $('#toggleFormatBtn').onclick = () => {
+    const toLand = !isLandscape(e);
+    if (!confirm(toLand
+      ? 'Chuyển project sang Video dài 16:9 (1920×1080, không giới hạn 3 phút)?'
+      : 'Chuyển project sang Short 9:16 (1080×1920, tối đa 3 phút)?')) return;
+    recordUndo();
+    e.sequence = toLand ? { width: 1920, height: 1080, fps: e.sequence?.fps || 60 } : { width: 1080, height: 1920, fps: e.sequence?.fps || 30 };
+    if (e.cover) e.cover.formats = toLand ? ['landscape'] : ['vertical'];
+    markDirty();
+    renderProject();
+  };
   $('#saveBtn').onclick = () => save();
   $('#openFolder').onclick = () => api('POST', '/api/open', { path: f.video ? f.outputDir : f.projectDir }).catch((err) => toast(err.message, 'err'));
   $('#deleteProj').onclick = () => openDeleteDialog();
@@ -339,8 +358,10 @@ function editClips(change) {
 
 function timelineBar() {
   const tot = totalFrames() || 1, secs = f2s(tot);
+  const land = isLandscape(S.edit);
+  const over = !land && secs > 180;
   return `<div class="timeline">${S.edit.clips.map((c, i) => `<div data-clip="${i}" title="Clip ${i + 1}: plays ${f2s(c.start).toFixed(1)}–${f2s(c.start + c.length).toFixed(1)}s" style="flex:${Number.isFinite(c.length) && c.length > 0 ? c.length : 0}">${i + 1}</div>`).join('')}</div>
-    <div class="timeline-legend"><span>0s</span><span class="${secs > 180 ? 'over' : ''}">Total ${secs.toFixed(1)}s ${secs > 180 ? '(over 180s limit!)' : '/ 180s (3 min)'}</span></div>`;
+    <div class="timeline-legend"><span>0s</span><span class="${over ? 'over' : ''}">Total ${secs.toFixed(1)}s ${land ? '(16:9 · không giới hạn)' : (over ? '(over 180s limit!)' : '/ 180s (3 min)')}</span></div>`;
 }
 
 // ---------- tab: clips ----------
@@ -790,10 +811,10 @@ function tabText() {
       </div>
       <div class="sticky">
         <div class="card player">
-          <h2>Short live preview</h2>
-          <p class="hint">Scrub your Short timeline and insert Headlines, VO, or SFX at the exact moment.</p>
+          <h2>${isLandscape(e) ? 'Video live preview (16:9)' : 'Short live preview'}</h2>
+          <p class="hint">Scrub your timeline and insert Headlines, VO, or SFX at the exact moment.</p>
           ${e.source && e.clips?.length ? `
-            <div class="short-stage">
+            <div class="short-stage ${isLandscape(e) ? 'is-landscape' : ''}">
               <video id="shortPrevVideo" src="${media(e.source)}" preload="metadata" playsinline></video>
               <div id="shortOverlay" class="short-overlay hidden"></div>
               <div id="shortSub" class="short-sub hidden"></div>
@@ -1147,12 +1168,18 @@ function tabMake() {
             <div class="row" style="margin-top:8px"><label class="check"><input type="checkbox" id="optRevoice"> Re-record all voice lines</label>
             <label class="check"><input type="checkbox" id="optNoCache"> Re-render everything</label></div></div>
             <button class="btn primary big" data-run="render" ${busy || !v.ok ? 'disabled' : ''} title="${v.ok ? '' : 'Fix the problems first'}">🎬 Make video</button></div>
+          ${isLandscape(S.edit) ? `<div class="stepcard"><div class="n">⚡</div><div class="txt"><b>Fast GPU Long-form (15–30 phút · Cắt đoạn thừa + Intro/Outro W1 Play)</b>
+            <span>Không edit nặng, giữ nguyên tiếng game &amp; giọng live thật, tự cắt đoạn chờ không giao tranh và encode bằng GPU NVIDIA NVENC siêu nhanh (~1 phút).</span>
+            <div class="row" style="margin-top:8px;align-items:center">
+              <label style="display:inline-flex;align-items:center;gap:6px;margin:0">Độ dài mục tiêu (phút): <input type="number" id="optLongMin" min="10" max="45" value="22" style="width:72px"></label>
+            </div></div>
+            <button class="btn primary" data-run="longform-gpu" ${busy ? 'disabled' : ''}>⚡ Render GPU (NVENC)</button></div>` : ''}
         </div>
         ${renderStoryboardCard()}
       </div>
       <div class="sticky">
-        <div class="card"><h2>Your Short</h2>
-          ${f.video ? `<video class="short-video" src="${media(f.video)}" controls preload="metadata"></video>
+        <div class="card"><h2>${isLandscape(S.edit) ? 'Your Video (16:9)' : 'Your Short'}</h2>
+          ${f.video ? `<video class="short-video ${isLandscape(S.edit) ? 'is-landscape' : ''}" src="${media(f.video)}" controls preload="metadata"></video>
             <p class="hint" style="text-align:center">${f.video.sizeMb} MB · made ${new Date(f.video.mtime).toLocaleString()}</p>
             <div class="add-row" style="justify-content:center"><button class="btn" id="openOut">Open output folder</button></div>`
             : '<p class="hint">Not made yet. Click “Make video” when the checks pass.</p>'}
@@ -1163,13 +1190,46 @@ function tabMake() {
       </div>
     </div>`;
   $('.steps-list').append($('#youtubeControls').content.cloneNode(true));
+  const staleWarn = $('#youtubeStaleWarn');
+  if (f.staleExport && staleWarn) {
+    staleWarn.textContent = '⚠ Project đã có chỉnh sửa mới hơn video xuất gần nhất — nên bấm "Make video" lại trước khi upload!';
+    staleWarn.classList.remove('hidden');
+  }
+  const pubBox = $('#youtubePublishedBox');
+  const pinBox = $('#youtubePinBox');
+  if (f.published?.url && pubBox) {
+    const p = f.published;
+    pubBox.innerHTML = '<b>✅ Đã upload lên YouTube</b> (' + esc(p.privacy) +
+      (p.publishAt ? ' · Hẹn giờ: ' + esc(new Date(p.publishAt).toLocaleString('vi-VN')) : '') + ')<br>' +
+      '<div class="add-row" style="margin-top:6px">' +
+      '<a class="btn small primary" href="' + esc(p.url) + '" target="_blank" rel="noopener">▶ Mở video</a>' +
+      '<a class="btn small ghost" href="' + esc(p.studioUrl) + '" target="_blank" rel="noopener">⚙ YouTube Studio</a>' +
+      '<button type="button" class="btn small ghost" id="youtubeCopyUrl">📋 Copy link</button></div>' +
+      (p.thumbnailWarning ? '<div class="hint" style="color:var(--warn);margin-top:4px">⚠ Ảnh bìa: ' + esc(p.thumbnailWarning) + '</div>' : '');
+    pubBox.classList.remove('hidden');
+    $('#youtubeCopyUrl').onclick = () => navigator.clipboard.writeText(p.url).then(() => toast('Đã copy link video ✓', 'ok'));
+  }
+  if (f.video && pinBox) {
+    const titleShort = (yt.title || S.name || '').replace(/#\S+/g, '').trim();
+    $('#youtubePinInput').value = 'Pha này mấy ông chấm mấy điểm? 👇 Ai thích xem highlight ' + (titleShort ? 'kiểu này ' : '') + 'nhớ đăng ký kênh ủng hộ W1 Play nha!';
+    pinBox.classList.remove('hidden');
+    $('#youtubePinCopy').onclick = () => navigator.clipboard.writeText($('#youtubePinInput').value).then(() => toast('Đã copy bình luận ghim ✓', 'ok'));
+  }
   $('#youtubeUpload').onclick = () => {
     const privacy = $('#youtubePrivacy').value;
-    if (privacy === 'public' && !confirm('Publish the last export of ' + S.name + ' publicly on YouTube?')) return;
-    startYouTubeJob('/api/projects/' + encodeURIComponent(S.name) + '/upload-youtube', { privacy });
+    const rawSchedule = ($('#youtubePublishAt')?.value || '').trim();
+    const publishAt = rawSchedule ? new Date(rawSchedule).toISOString() : undefined;
+    const noThumbnail = Boolean($('#youtubeNoThumb')?.checked);
+    if (f.staleExport && !confirm('Project có chỉnh sửa mới hơn video đã xuất. Vẫn upload bản cũ?')) return;
+    if (privacy === 'public' && !publishAt && !confirm('Publish the last export of ' + S.name + ' publicly on YouTube?')) return;
+    startYouTubeJob('/api/projects/' + encodeURIComponent(S.name) + '/upload-youtube', { privacy, ...(publishAt ? { publishAt } : {}), noThumbnail });
   };
   refreshYouTube();
-  $$('[data-run]').forEach((b) => b.onclick = () => runJob(b.dataset.run, { revoice: $('#optRevoice')?.checked, noCache: $('#optNoCache')?.checked }));
+  $$('[data-run]').forEach((b) => b.onclick = () => runJob(b.dataset.run, {
+    revoice: $('#optRevoice')?.checked,
+    noCache: $('#optNoCache')?.checked,
+    targetMin: Number($('#optLongMin')?.value) || 22,
+  }));
   const oo = $('#openOut'); if (oo) oo.onclick = () => api('POST', '/api/open', { path: f.video.path }).catch((err) => toast(err.message, 'err'));
   $$('[data-copy]').forEach((b) => b.onclick = () => {
     const k = b.dataset.copy; const val = k === 'tags' ? (yt.tags || []).join(', ') : (yt[k] || '');
@@ -1368,14 +1428,22 @@ async function openDeleteDialog() {
 }
 
 // ---------- new video dialog ----------
-function openNewDialog(tab = 'youtube') {
+function openNewDialog(tab = 'youtube', prefill = null) {
   const sel = $('#videoSelect');
   const inputs = (S.status && S.status.input) || [];
   sel.innerHTML = inputs.length ? inputs.map((v) => `<option value="${esc(v.name)}">${esc(v.name)} (${v.sizeMb} MB)</option>`).join('') : '<option value="">(input folder is empty)</option>';
   setNewTab(tab);
+  const f = $('#newForm');
+  if (prefill && f) {
+    if (prefill.url != null) f.elements.url.value = prefill.url;
+    if (prefill.fname != null) f.elements.fname.value = prefill.fname;
+    if (prefill.section != null) f.elements.section.value = prefill.section;
+  }
   const dialog = $('#newDialog');
   if (!dialog.open) dialog.showModal();
+  if (prefill?.focusSection && f?.elements?.section) f.elements.section.focus();
 }
+window.openNewDialog = openNewDialog;
 function setNewTab(tab) {
   $$('#newTabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
   $$('#newForm [data-pane]').forEach((p) => p.classList.toggle('hidden', p.dataset.pane !== tab));
@@ -1446,7 +1514,10 @@ window.addEventListener('DOMContentLoaded', async () => {
     ev.preventDefault();
     const fd = new FormData(ev.target), tab = ev.target.dataset.tab;
     try {
-      const body = tab === 'youtube' ? { action: 'fetch', url: fd.get('url').trim(), name: fd.get('fname').trim() } : { action: 'new', video: fd.get('video'), name: fd.get('pname').trim() };
+      const sec = (fd.get('section') || '').trim();
+      const body = tab === 'youtube'
+        ? { action: 'fetch', url: fd.get('url').trim(), name: fd.get('fname').trim(), quality: fd.get('quality') || '1080p30', ...(sec ? { section: sec } : {}) }
+        : { action: 'new', video: fd.get('video'), name: fd.get('pname').trim(), format: fd.get('format') || 'short' };
       if (tab === 'file' && !body.video) throw new Error('Copy a video into the input folder first.');
       const j = await api('POST', '/api/job/start', body);
       S.log = []; onJobState(j); $('#newDialog').close();

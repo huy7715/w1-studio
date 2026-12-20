@@ -28,8 +28,25 @@
   }
   function outputHtml() {
     const out = state.output;
-    return '<h2>Output preview</h2>'+(out.video?'<video controls playsinline preload="metadata" src="'+route()+'/output/final.mp4?v='+out.video+'"></video>':'<p class="hint">Your rendered Short will appear here.</p>')+
-      (out.uploadText?button('copy','Copy upload text'):'');
+    const pub = out.published;
+    const pubHtml = pub?.url
+      ? '<div class="live-status ok" style="margin-top:10px"><b>✅ Đã upload YouTube</b> (' + esc(pub.privacy) +
+        (pub.publishAt ? ' · Hẹn giờ: ' + esc(new Date(pub.publishAt).toLocaleString('vi-VN')) : '') + ')<div class="dn-bar">' +
+        '<a class="btn small primary" href="' + esc(pub.url) + '" target="_blank" rel="noopener">▶ Mở video</a>' +
+        '<a class="btn small ghost" href="' + esc(pub.studioUrl) + '" target="_blank" rel="noopener">⚙ Studio</a></div></div>'
+      : '';
+    const uploadHtml = out.video
+      ? '<hr class="live-hr"><div class="dn-bar" style="margin:6px 0">' +
+        '<select data-dn-privacy style="width:auto"><option value="private">Private</option><option value="unlisted">Unlisted</option><option value="public">Public</option></select>' +
+        '<input type="datetime-local" data-dn-publish title="Hẹn giờ đăng (để trống = đăng ngay)" style="width:auto">' +
+        button('upload-yt', '🚀 Upload YouTube', true) +
+        button('connect-yt', '🔗 Connect') +
+        '</div>'
+      : '';
+    return '<h2>Output preview</h2>' +
+      (out.video ? '<video controls playsinline preload="metadata" src="' + route() + '/output/final.mp4?v=' + out.video + '"></video>' : '<p class="hint">Your rendered Short will appear here.</p>') +
+      (out.uploadText ? '<div class="dn-bar">' + button('copy', '📋 Copy upload text') + '</div>' : '') +
+      uploadHtml + pubHtml;
   }
   function draw() {
     const news = state?.news;
@@ -93,6 +110,7 @@
     finally { busy=false; panel.inert=false; }
   }
   $('#dailyNewsBtn').onclick = () => {
+    if (window.livestreamLeave && !window.livestreamLeave()) return;
     $('#main').classList.add('hidden'); panel.classList.remove('hidden');
     $('#dailyNewsBtn').setAttribute('aria-expanded','true');
     if (!state) task(async()=>{ projects=await api('GET',base); await select(projects[0]?.slug || ''); });
@@ -118,11 +136,12 @@
     if (seg && dirty) await save();
     const query = new URLSearchParams({filename:file.name});
     if (seg) query.set('segId',seg.id);
-    const response = await fetch(route()+'/'+(seg?'upload-image':'upload-audio')+'?'+query,{method:'POST',body:file,headers:seg?{'If-Match':state.revision}:{}});
+    const response = await fetch(route()+'/'+(seg?'upload-image':'upload-audio')+'?'+query,{method:'POST',body:file,headers:{'If-Match':state.revision}});
     const data=await response.json();
     if (!response.ok) throw Error(data.error || 'Upload failed.');
-    if (seg) { seg.image=data.filename; state.revision=data.revision; draw(); }
-    else { state.audio=(await api('GET',route())).audio; showTake(); }
+    state.revision=data.revision;
+    if (seg) { seg.image=data.filename; draw(); }
+    else { state.audio=data.audio; showTake(); }
   }
   function release() {
     stream?.getTracks().forEach(t=>t.stop()); clearInterval(clockId); recorder=null; stream=null;
@@ -225,6 +244,19 @@
       }
       if(action==='folder'){if(!state.output.video) throw Error('Render this project to create its output.');return api('POST','/api/open',{path:state.output.dir});}
       if(action==='copy'){await navigator.clipboard.writeText(state.output.uploadText);toast('Upload text copied.','ok');return;}
+      if(action==='connect-yt'){
+        const j=await api('POST','/api/youtube/auth',{});
+        onJobState(j); $('#logDrawer')?.classList.remove('hidden'); return;
+      }
+      if(action==='upload-yt'){
+        if(dirty) await save();
+        const privacy=$('[data-dn-privacy]',panel)?.value || 'private';
+        const rawSched=($('[data-dn-publish]',panel)?.value || '').trim();
+        const publishAt=rawSched ? new Date(rawSched).toISOString() : undefined;
+        if(privacy==='public' && !publishAt && !confirm('Publish Daily News "'+slug+'" publicly on YouTube?')) return;
+        const j=await api('POST',route()+'/upload-youtube',{privacy,...(publishAt?{publishAt}:{})});
+        onJobState(j); $('#logDrawer')?.classList.remove('hidden'); return;
+      }
       if(action==='draft'){
         const notes=await notesDialog();
         if(!notes) return;

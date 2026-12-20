@@ -18,7 +18,17 @@ const isFile = file => !!fs.statSync(pinned(file), { throwIfNoEntry: false })?.i
 const readText = file => fs.readFileSync(pinned(file), 'utf8').replace(/^\uFEFF/, '');
 
 function youtubeStatus() {
-  return { hasClientSecret: isFile(clientFile), hasToken: isFile(tokenFile), oauthDir };
+  const hasClientSecret = isFile(clientFile);
+  const hasToken = isFile(tokenFile);
+  let hasLiveScope = false;
+  if (hasToken) {
+    try {
+      const token = JSON.parse(readText(tokenFile));
+      const scopes = String(token?.scope || '').split(/\s+/);
+      hasLiveScope = scopes.includes(api + '/auth/youtube') || scopes.includes(api + '/auth/youtube.force-ssl');
+    } catch {}
+  }
+  return { hasClientSecret, hasToken, hasLiveScope, oauthDir };
 }
 
 function uploadOptions({ privacy = 'private', publishAt, noThumbnail = false }) {
@@ -74,6 +84,46 @@ function prepareUpload(name, { privacy, publishAt, noThumbnail }) {
   return { video, sizeBytes: stat.size, thumbnail, metadata, payload };
 }
 
+function prepareDailyNewsUpload(slug, { privacy, publishAt, noThumbnail }) {
+  if (!slug || /[\\/]/.test(slug) || slug === '.' || slug === '..') throw new Error('Invalid Daily News slug.');
+  const newsFile = pinned(path.join(cfg.root, 'daily-news', slug, 'news.json'));
+  if (!isFile(newsFile)) throw new Error('Daily News project not found: ' + newsFile);
+  const news = JSON.parse(readText(newsFile));
+  const outSlug = news.slug || slug;
+  const dir = path.join(cfg.output, outSlug);
+  const video = pinned(path.join(dir, 'final.mp4'));
+  const stat = fs.statSync(video, { throwIfNoEntry: false });
+  if (!stat?.isFile() || !stat.size) throw new Error('Render the Daily News Short first. Missing: ' + video);
+  const title = String(news.youtubeTitle || slug).trim().slice(0, 100).replace(/[\uD800-\uDBFF]$/, '').trimEnd();
+  const hashtags = String(news.hashtags || '').trim();
+  const rawDesc = String(news.youtubeDescription || '').trim();
+  const descParts = hashtags && !rawDesc.includes(hashtags) ? [rawDesc, hashtags].filter(Boolean) : [rawDesc].filter(Boolean);
+  const description = descParts.join('\n\n');
+  const rawTags = hashtags.split(/[\s,]+/).map(s => s.replace(/^#/, '').trim()).filter(Boolean);
+  const tags = [];
+  let length = 0;
+  for (const tag of rawTags) {
+    const cost = tag.length + (tags.length ? 1 : 0) + (tag.includes(' ') ? 2 : 0);
+    if (!tag || length + cost > 450) continue;
+    tags.push(tag);
+    length += cost;
+  }
+  const payload = {
+    snippet: { title, description, tags, categoryId: '20', defaultLanguage: 'vi', defaultAudioLanguage: 'vi' },
+    status: {
+      privacyStatus: publishAt ? 'private' : privacy,
+      selfDeclaredMadeForKids: false,
+      ...(publishAt ? { publishAt } : {}),
+    },
+  };
+  const cover = path.join(dir, 'cover.jpg');
+  let thumbnail = null;
+  try {
+    if (!noThumbnail && isFile(cover)) thumbnail = cover;
+  } catch (err) { console.warn('Skipping thumbnail: ' + err.message); }
+  return { video, sizeBytes: stat.size, thumbnail, metadata: newsFile, payload };
+}
+
 // Only buffer the small API response. Pipe media with backpressure.
 function request(method, url, headers, body) {
   return new Promise((resolve, reject) => {
@@ -121,7 +171,13 @@ async function exchange(client, grant) {
     { 'Content-Type': 'application/x-www-form-urlencoded' }, new URLSearchParams({ ...client, ...grant }).toString());
   const refresh_token = data.refresh_token || grant.refresh_token;
   if (!data.access_token || !refresh_token || !data.expires_in) throw new Error('Missing OAuth tokens. Run --auth again.');
-  const token = { access_token: data.access_token, refresh_token, expiry_date: Date.now() + data.expires_in * 1000 };
+  const prev = isFile(tokenFile) ? (() => { try { return JSON.parse(readText(tokenFile)); } catch { return {}; } })() : {};
+  const token = {
+    access_token: data.access_token,
+    refresh_token,
+    scope: data.scope || prev.scope || '',
+    expiry_date: Date.now() + data.expires_in * 1000,
+  };
   const temp = pinned(tokenFile + '.' + crypto.randomUUID() + '.tmp');
   fs.writeFileSync(temp, JSON.stringify(token, null, 2), { flag: 'wx', mode: 0o600 });
   fs.renameSync(temp, pinned(tokenFile));
@@ -162,7 +218,7 @@ function authorize(client) {
       redirect = 'http://127.0.0.1:' + server.address().port + '/';
       const url = 'https://accounts.google.com/o/oauth2/v2/auth?' + new URLSearchParams({
         client_id: client.client_id, redirect_uri: redirect, response_type: 'code', state,
-        scope: api + '/auth/youtube.upload ' + api + '/auth/youtube.readonly',
+        scope: api + '/auth/youtube.upload ' + api + '/auth/youtube.readonly ' + api + '/auth/youtube',
         access_type: 'offline', prompt: 'consent', code_challenge_method: 'S256',
         code_challenge: crypto.createHash('sha256').update(verifier).digest('base64url'),
       });
@@ -214,38 +270,63 @@ async function upload(client, { video, sizeBytes, thumbnail, payload }) {
   if (!data.id) throw new Error('YouTube returned no video ID. Check YouTube Studio before retrying.');
   console.log('https://youtu.be/' + data.id);
   console.log('https://studio.youtube.com/video/' + data.id + '/edit');
+  let thumbnailUploaded = false;
+  let thumbnailWarning = null;
   if (thumbnail) {
     try {
       await request('POST', uploadApi + '/thumbnails/set?videoId=' + encodeURIComponent(data.id) + '&uploadType=media',
         { Authorization, 'Content-Type': 'image/jpeg', 'Content-Length': fs.statSync(thumbnail).size },
         fs.createReadStream(pinned(thumbnail)));
+      thumbnailUploaded = true;
       console.log('Thumbnail uploaded.');
-    } catch (err) { console.warn('Warning: video uploaded, but thumbnail failed: ' + err.message); }
+    } catch (err) {
+      thumbnailWarning = err.message;
+      console.warn('Warning: video uploaded, but thumbnail failed: ' + err.message);
+    }
   }
+  try {
+    const record = {
+      id: data.id,
+      url: 'https://youtu.be/' + data.id,
+      studioUrl: 'https://studio.youtube.com/video/' + data.id + '/edit',
+      title: payload.snippet.title,
+      privacy: payload.status.privacyStatus,
+      publishAt: payload.status.publishAt || null,
+      thumbnailUploaded,
+      thumbnailWarning,
+      uploadedAt: new Date().toISOString(),
+    };
+    fs.writeFileSync(pinned(path.join(path.dirname(video), 'published.json')), JSON.stringify(record, null, 2), 'utf8');
+  } catch {}
 }
 
 async function main([name, ...args]) {
   if (!args.length && name === '--status') return console.log(JSON.stringify(youtubeStatus()));
   if (!args.length && name === '--auth') return connect(readClient());
-  if (!name || name.startsWith('-')) throw new Error('Usage: youtube-upload.cjs --status | --auth | <slug> [options]');
+  let dailyNewsSlug = '';
+  const allArgs = [name, ...args].filter(x => x !== undefined);
+  let targetName = '';
   const options = {};
   let dryRun = false;
-  while (args.length) {
-    const flag = args.shift();
-    if (flag === '--dry-run') dryRun = true;
+  while (allArgs.length) {
+    const flag = allArgs.shift();
+    if (flag === '--daily-news' && allArgs.length) dailyNewsSlug = allArgs.shift();
+    else if (flag === '--dry-run') dryRun = true;
     else if (flag === '--no-thumbnail') options.noThumbnail = true;
-    else if (flag === '--privacy' && args.length) options.privacy = args.shift();
-    else if (flag === '--publish-at' && args.length) options.publishAt = args.shift();
+    else if (flag === '--privacy' && allArgs.length) options.privacy = allArgs.shift();
+    else if (flag === '--publish-at' && allArgs.length) options.publishAt = allArgs.shift();
+    else if (!flag.startsWith('-') && !targetName) targetName = flag;
     else throw new Error('Unknown or incomplete option: ' + flag);
   }
+  if (!dailyNewsSlug && !targetName) throw new Error('Usage: youtube-upload.cjs --status | --auth | [--daily-news] <slug> [options]');
   const opts = uploadOptions(options);
   const client = dryRun ? null : readClient();
-  const plan = prepareUpload(name, opts);
+  const plan = dailyNewsSlug ? prepareDailyNewsUpload(dailyNewsSlug, opts) : prepareUpload(targetName, opts);
   if (dryRun) return console.log(JSON.stringify(plan, null, 2));
   await upload(client, plan);
 }
 
-module.exports = { youtubeStatus, uploadOptions };
+module.exports = { youtubeStatus, uploadOptions, request, readClient, accessToken, api, uploadApi };
 if (require.main === module) main(process.argv.slice(2)).catch(err => {
   console.error(err.message);
   process.exitCode = 1;

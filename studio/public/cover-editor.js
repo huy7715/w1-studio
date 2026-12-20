@@ -59,13 +59,14 @@ function renderCoverCropper() {
 }
 
 function renderCoverPreviewStage(coverFile) {
+  const land = typeof window.isLandscape === 'function' && window.isLandscape(S.edit);
   return `
-    <div class="cv-stage" id="cvPreviewStage">
+    <div class="cv-stage ${land ? 'is-landscape' : ''}" id="cvPreviewStage">
       ${coverFile ? `<img class="preview-img" src="${media(coverFile)}" alt="Current cover" draggable="false">` : '<div class="cv-stage-empty">Chưa có ảnh cover — bấm Rebuild cover only</div>'}
-      <div class="cv-guide-x" id="cvGuideX"></div>
+      ${land ? '' : `<div class="cv-guide-x" id="cvGuideX"></div>
       <div class="cv-plate-drag" id="cvPlateDrag" title="Kéo để đặt lại vị trí khung nhỏ trên cover">
         <span class="cv-plate-label" id="cvPlateLabel">Kéo đổi vị trí</span>
-      </div>
+      </div>`}
     </div>
     ${coverFile ? `<div class="add-row" style="margin-top:8px"><button type="button" class="btn small ghost" id="cvOpenFull">Mở ảnh gốc kích thước đầy đủ</button></div>` : ''}`;
 }
@@ -78,7 +79,7 @@ function bindCoverEditor() {
   const scrub = $('#cvScrub');
   const previewStage = $('#cvPreviewStage');
   const plateDrag = $('#cvPlateDrag');
-  if (!stage || !vid || !box || !previewStage || !plateDrag) return;
+  if (!stage || !vid || !box || !previewStage) return;
 
   const { cv, sw, sh } = coverDefaults();
 
@@ -175,6 +176,11 @@ function bindCoverEditor() {
   box.onpointerup = () => { if (cropDrag) { cropDrag = null; markDirty(); } };
   box.onpointercancel = () => { cropDrag = null; };
 
+  const openFull = $('#cvOpenFull');
+  if (openFull && S.data?.files?.cover) openFull.onclick = () => window.open(media(S.data.files.cover));
+  syncCropBox();
+  if (!plateDrag) return;
+
   // Drag gameplay plate position on 9:16 cover preview
   const guideX = $('#cvGuideX');
   let plateMove = null;
@@ -222,9 +228,6 @@ function bindCoverEditor() {
   };
   $('#cvCenterX').onclick = () => { cv.plateX = 540; S.edit.cover = cv; syncPlateOverlay(); markDirty(); };
   $('#cvResetPos').onclick = () => { cv.plateX = 540; cv.plateY = 1480; cv.plateScale = 100; S.edit.cover = cv; syncPlateOverlay(); markDirty(); };
-  const openFull = $('#cvOpenFull');
-  if (openFull && S.data?.files?.cover) openFull.onclick = () => window.open(media(S.data.files.cover));
 
-  syncCropBox();
   syncPlateOverlay();
 }

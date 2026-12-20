@@ -24,18 +24,27 @@ param(
   [switch]$NoThumbnail,
   [switch]$DryRun,
   [switch]$Auth,
-  [switch]$Status
+  [switch]$Status,
+  [string]$Title,
+  [string]$Thumbnail,
+  [switch]$Streams,
+  [switch]$NoAutoStart,
+  [switch]$NoAutoStop
 )
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
 $conf = Get-Content (Join-Path $here 'studio.config.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $root = $conf.root
 $dirs = @{ input = "$root\input"; output = "$root\output"; projects = "$root\projects" }
-if ($Command -ne 'upload') {
+function Initialize-ProjectDirectories {
   foreach ($d in $dirs.Values) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
 }
+if ($Command -notin @('upload', 'live', 'livestream', 'preflight', 'quality', 'build')) {
+  Initialize-ProjectDirectories
+}
 
-$stageTimeoutSec = if ($env:W1_STAGE_TIMEOUT_SEC -and ($env:W1_STAGE_TIMEOUT_SEC -as [int]) -gt 0) { [int]$env:W1_STAGE_TIMEOUT_SEC } else { 1800 }
+$stageTimeoutSec = $env:W1_STAGE_TIMEOUT_SEC -as [int]
+if ($stageTimeoutSec -lt 1 -or $stageTimeoutSec -gt 2147483) { $stageTimeoutSec = 1800 }
 
 function Quote-WinArg([string]$a) {
   if ($null -eq $a -or $a -eq '') { return '""' }
@@ -51,15 +60,16 @@ function Invoke-StageProcess([string]$FilePath, [string[]]$ArgumentList, [string
   $proc = [System.Diagnostics.Process]::Start($psi)
   try {
     if (-not $proc.WaitForExit($TimeoutSec * 1000)) {
-      & taskkill.exe /PID $proc.Id /T /F 2>$null | Out-Null
       throw "$Label timed out after ${TimeoutSec}s"
     }
     if ($proc.ExitCode -ne 0) { throw "$Label failed (exit $($proc.ExitCode))" }
   } finally {
-    if ($proc -and -not $proc.HasExited) {
-      & taskkill.exe /PID $proc.Id /T /F 2>$null | Out-Null
-    }
-    if ($proc) { $proc.Dispose() }
+    try {
+      if (-not $proc.HasExited) {
+        & (Join-Path ([Environment]::SystemDirectory) 'taskkill.exe') /PID $proc.Id /T /F 2>&1 | Out-Null
+        if (-not $proc.WaitForExit(5000)) { throw "Unable to stop $Label (PID $($proc.Id))." }
+      }
+    } finally { $proc.Dispose() }
   }
 }
 
@@ -92,25 +102,20 @@ switch ($Command) {
   }
   'fetch' {
     if (-not $Target) { throw "Usage: .\yt.ps1 fetch <youtube-url> [-Name output-name] [-Section '*10:00-15:00'] [-Cookies path\cookies.txt]" }
-    $ytdlp = Join-Path (Split-Path $conf.python) 'yt-dlp.exe'
-    $ffDir = Split-Path $conf.ffmpeg
     Run-Node 'storage-paths.cjs' 'input' $Name
-    $outTmpl = if ($Name) { "$($dirs.input)\$Name.%(ext)s" } else { "$($dirs.input)\%(title).60s.%(ext)s" }
-    $dlArgs = @(
-      '-f', 'bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best',
-      '--merge-output-format', 'mp4',
-      '--ffmpeg-location', $ffDir,
-      '-o', $outTmpl
-    )
-    if ($Section) { $dlArgs += @('--download-sections', $Section) }
-    if ($Cookies) { $dlArgs += @('--cookies', $Cookies) }
-    $dlArgs += @('--', $Target)
-    Write-Host "Fetching 1080p60 Full HD into $($dirs.input) ..." -ForegroundColor Cyan
-    Invoke-StageProcess -FilePath $ytdlp -ArgumentList $dlArgs -Label 'yt-dlp'
+    $a = @('--url', $Target, '--quality', '1080p30')
+    if ($Name) { $a += @('--name', $Name) }
+    if ($Section) { $a += @('--section', $Section) }
+    if ($Cookies) { $a += @('--cookies', $Cookies) }
+    Write-Host "Fetching into $($dirs.input) (fast mode) ..." -ForegroundColor Cyan
+    Run-Node 'fetch-youtube.cjs' @a
   }
   'new' {
-    if (-not $Target) { throw "Usage: .\yt.ps1 new <video file in input> [-Name project-name]" }
-    if ($Name) { Run-Node 'new-project.cjs' $Target $Name } else { Run-Node 'new-project.cjs' $Target }
+    if (-not $Target) { throw "Usage: .\yt.ps1 new <video file in input> [-Name project-name] [-Format short|landscape]" }
+    $a = @($Target)
+    if ($Name) { $a += $Name }
+    if ($Format) { $a += @('--format', $Format) }
+    Run-Node 'new-project.cjs' @a
   }
   'review' {
     Need-Target
@@ -179,8 +184,33 @@ switch ($Command) {
       Run-Node 'youtube-upload.cjs' @a
     }
   }
+  { $_ -in @('live', 'livestream') } {
+    if ($Status) { Run-Node 'youtube-live.cjs' '--status' }
+    elseif ($Streams) { Run-Node 'youtube-live.cjs' '--streams' }
+    elseif ($Auth) { Run-Node 'youtube-upload.cjs' '--auth' }
+    else {
+      $game = if ($Target) { $Target } else { 'valorant' }
+      $livePrivacy = if ($PSBoundParameters.ContainsKey('Privacy')) { $Privacy.ToLowerInvariant() } else { 'public' }
+      $a = @('--create', '--game', $game, '--privacy', $livePrivacy)
+      if ($Title) { $a += @('--title', $Title) }
+      if ($Thumbnail) { $a += @('--thumbnail', $Thumbnail) }
+      if ($NoThumbnail) { $a += '--no-thumbnail' }
+      if ($NoAutoStart) { $a += '--no-auto-start' }
+      if ($NoAutoStop) { $a += '--no-auto-stop' }
+      if ($DryRun) { $a += '--dry-run' }
+      Run-Node 'youtube-live.cjs' @a
+    }
+  }
+  'preflight' {
+    Run-Node 'preflight.cjs'
+  }
+  'quality' { Run-Node 'quality-gate.cjs' }
   'build' {
     Need-Target
+    Write-Host '[0/4] Preflight + Validate' -ForegroundColor Cyan
+    Run-Node 'preflight.cjs'
+    Initialize-ProjectDirectories
+    Run-Node 'validate.cjs' $Target
     Write-Host '[1/4] Sound + voice-over' -ForegroundColor Cyan
     if ($Revoice) { Run-Py 'sound.py' "$($dirs.projects)\$Target" '--revoice' } else { Run-Py 'sound.py' "$($dirs.projects)\$Target" }
     if ($Remotion) {
@@ -208,6 +238,8 @@ YouTube Shorts studio  (data lives in E:\CAPCUT export)
 
   .\yt.ps1 ui                             open W1 Studio in the browser (http://localhost:4747)
   .\yt.ps1 status                         list input videos, projects, outputs
+  .\yt.ps1 preflight                      check configuration and required tools
+  .\yt.ps1 quality                        check syntax, run preflight and tests
   .\yt.ps1 fetch <youtube-url> [-Name x]  download 1080p60 into input\  [-Section '*10:00-15:00'] [-Cookies file]
   .\yt.ps1 new <video.mp4> [-Name x]      create a project from a video in input\
   .\yt.ps1 review <project>               contact sheet of the source (to pick moments)
@@ -227,6 +259,9 @@ YouTube Shorts studio  (data lives in E:\CAPCUT export)
   .\yt.ps1 upload <project> [-Privacy private|unlisted|public] [-NoThumbnail] [-DryRun]
         [-PublishAt 2030-01-01T12:00:00Z] upload the last export (private by default, private until scheduled time)
                                           -DryRun previews files and metadata offline
+  .\yt.ps1 live [valorant|tft|aram|custom] [-Title "..."] [-Privacy public|unlisted|private] [-DryRun]
+                                          auto-create YouTube Live broadcast, upload thumbnail & bind OBS stream key
+  .\yt.ps1 live -Status | -Streams        check Livestream Kit status or list YouTube OBS stream keys
   .\yt.ps1 clean <project> [-Output] [-Source] [-All]  delete working files (+ output / source / all)
 
 Edit decisions live in projects\<project>\edit.json (see templates\edit.template.json).

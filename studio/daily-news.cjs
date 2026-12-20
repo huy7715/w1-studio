@@ -39,7 +39,7 @@ function extractJson(text) {
 }
 
 module.exports = function dailyRoutes({ cfg, BGM_DIR, safeName, safeFilename, authorizedPath, readBody,
-  readSecrets, send, serveFile, HttpError, startRender, rendering }) {
+  readSecrets, send, serveFile, HttpError, startRender, rendering, uploadOptions, startUpload }) {
   const root = path.resolve(cfg.root, 'daily-news');
   const locks = new Set();
   const reject = (message, status = 400) => { throw new HttpError(status, message); };
@@ -57,7 +57,19 @@ module.exports = function dailyRoutes({ cfg, BGM_DIR, safeName, safeFilename, au
     } finally { fs.rmSync(tmp, { force: true }); }
   }
   const save = (file, news) => write(file, JSON.stringify(news, null, 2) + '\n');
-  const revision = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  function revision(file, source = fs.readFileSync(file)) {
+    const hash = createHash('sha256').update(source);
+    // Each upload replaces the file atomically, even for a same-size retake.
+    const media = local(path.dirname(file), 'media');
+    if (stat(media)) {
+      for (const name of fs.readdirSync(media).sort()) {
+        if (!/^mic_uploaded\.(wav|webm|ogg|m4a|mp3)$/i.test(name)) continue;
+        const s = fs.statSync(local(media, name), { bigint: true });
+        hash.update([name, s.ino, s.size, s.ctimeNs, s.mtimeNs].join(':'));
+      }
+    }
+    return hash.digest('hex');
+  }
   const stat = file => fs.statSync(file, { throwIfNoEntry: false });
   function bgms() {
     if (!stat(BGM_DIR)) return [];
@@ -114,11 +126,12 @@ module.exports = function dailyRoutes({ cfg, BGM_DIR, safeName, safeFilename, au
   function info(slug) {
     const dir = local(root, safeName(slug));
     const file = local(dir,'news.json');
-    const news = JSON.parse(fs.readFileSync(file,'utf8'));
+    const source = fs.readFileSync(file,'utf8');
+    const news = JSON.parse(source);
     news.slug ??= slug;
     const outputDir = local(cfg.output, safeName(news.slug));
     const final = stat(local(outputDir,'final.mp4'));
-    return { dir, file, news, outputDir, final };
+    return { dir, file, news, source, outputDir, final };
   }
   return async function handle(req, res, parts, url) {
     const [slug, action, filename] = parts;
@@ -173,13 +186,18 @@ module.exports = function dailyRoutes({ cfg, BGM_DIR, safeName, safeFilename, au
         return reply({ configured: true, voices: [], subscription: null, error: err.message });
       }
     }
-    const {dir,file,news,outputDir,final} = info(slug);
+    const {dir,file,news,source,outputDir,final} = info(slug);
     const media = local(dir,'media');
     if (parts.length > 3) return missing();
     if (method === 'GET' || method === 'HEAD') {
       if (!action) {
         const upload = local(outputDir,'upload.txt');
-        return reply({news,revision:revision(file),bgm:bgms(),audio:audioState(dir),output:{dir:outputDir,video:final?.mtimeMs || null,
+        const pubFile = local(outputDir,'published.json');
+        let published = null;
+        if (stat(pubFile)) { try { published = JSON.parse(fs.readFileSync(pubFile,'utf8')); } catch {} }
+        return reply({news,revision:revision(file,source),bgm:bgms(),audio:audioState(dir),output:{dir:outputDir,video:final?.mtimeMs || null,
+          cover:!!stat(local(outputDir,'cover.jpg')),
+          published,
           uploadText:stat(upload) ? fs.readFileSync(upload,'utf8') : null,captions:!!stat(local(outputDir,'captions.srt'))}});
       }
       if (action === 'output' && filename === 'final.mp4') return serveFile(req,res,local(outputDir,filename));
@@ -194,11 +212,17 @@ module.exports = function dailyRoutes({ cfg, BGM_DIR, safeName, safeFilename, au
     if (locks.has(key) || rendering(slug)) reject('Wait for the current project operation to finish.',409);
     locks.add(key);
     try {
-      if (req.headers['if-match'] && req.headers['if-match'] !== revision(file)) {
-        reject('Another tab changed this project. Reopen it before saving.',409);
-      }
+      const header = req.headers['if-match'];
+      const initial = revision(file,source);
+      const checkRevision = (expected = header) => {
+        if (!expected || expected !== initial || revision(file) !== initial) {
+          reject('Another tab changed this project (or revision missing). Reopen it before continuing.', 409);
+        }
+      };
+      if (header || method === 'PUT' || action === 'upload-image' || action === 'upload-audio') checkRevision();
       if (!action && method === 'PUT') {
         const next = await readBody(req);
+        checkRevision();
         validate(next,dir,news.slug);
         save(file,next);
         return reply({ok:true,revision:revision(file)});
@@ -216,19 +240,23 @@ module.exports = function dailyRoutes({ cfg, BGM_DIR, safeName, safeFilename, au
           const seg = news.segments.find(s => s.id === id);
           if (!seg) reject('Segment not found.',404);
           const dest = 'banner-' + randomUUID() + ext;
-          write(local(dir,dest),await binary(req,16*1024*1024));
+          const data = await binary(req,16*1024*1024);
+          checkRevision();
+          write(local(dir,dest),data);
           seg.image = dest;
           try { save(file,news); } catch (err) { fs.unlinkSync(local(dir,dest)); throw err; }
           return reply({filename:dest,revision:revision(file)});
         }
         if (!audioExt.test(ext)) reject('Unsupported audio format.');
+        const data = await binary(req,96*1024*1024);
+        checkRevision();
         fs.mkdirSync(media,{recursive:true});
         const dest = 'mic_uploaded' + ext;
-        write(local(media,dest),await binary(req,96*1024*1024));
+        write(local(media,dest),data);
         for (const f of fs.readdirSync(media)) {
           if (f !== dest && /^mic_uploaded\.(wav|webm|ogg|m4a|mp3)$/i.test(f)) fs.rmSync(local(media,f),{force:true});
         }
-        return reply({filename:dest});
+        return reply({filename:dest,revision:revision(file),audio:audioState(dir)});
       }
       const body = await readBody(req);
       const audio = audioState(dir);
@@ -247,7 +275,7 @@ module.exports = function dailyRoutes({ cfg, BGM_DIR, safeName, safeFilename, au
         } catch { reject('Could not polish this take. Use a readable audio recording under ten minutes.',422); }
       }
       if (action === 'render') {
-        if (body.expectedRevision && body.expectedRevision !== revision(file)) reject('Another tab changed the project. Reopen it before rendering.',409);
+        checkRevision(body.expectedRevision ?? header);
         validate(news,dir,news.slug);
         if (news.segments.some(s => !s.text.trim())) reject('Add spoken text to every card before rendering.');
         if (stat(local(cfg.projects,news.slug))) reject('Output belongs to a Gameplay project.',409);
@@ -264,6 +292,15 @@ module.exports = function dailyRoutes({ cfg, BGM_DIR, safeName, safeFilename, au
         for (const name of ['mic_full.wav',...news.segments.map(s=>'VO '+s.id+'.wav')]) local(media,name);
         for (const name of ['final.mp4','rendering.partial.mp4','captions.srt','upload.txt']) local(outputDir,name);
         return reply(startRender(slug,args));
+      }
+      if (action === 'upload-youtube') {
+        if (!final) reject('Render the Daily News Short before uploading.');
+        let opts;
+        try { opts = uploadOptions(body); } catch (err) { reject(err.message); }
+        const args = ['--daily-news', slug, '--privacy', opts.privacy];
+        if (opts.publishAt) args.push('--publish-at', opts.publishAt);
+        if (opts.noThumbnail) args.push('--no-thumbnail');
+        return reply(startUpload(slug, args));
       }
       if (action === 'draft-ai') {
         if (typeof body.notes !== 'string' || !body.notes.trim() || body.notes.length>20000) reject('Enter up to 20,000 characters of news notes.');

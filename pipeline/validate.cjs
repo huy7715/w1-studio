@@ -86,8 +86,8 @@ function validate(edit, { requireCover = false, sourceSeconds } = {}) {
     if (o.type === 'callout' && (!tuple(o.box,4) || o.box[2]<=0 || o.box[3]<=0 || !tuple(o.target,2))) errors.push(name + ': invalid callout geometry.');
     if (o.type === 'kinetic' && (!Array.isArray(o.lines) || !o.lines.every(isText))) errors.push(name + ': expected text lines.');
     for (const key of ['x','y']) if (o[key]!=null && !Number.isFinite(o[key])) errors.push(name + ': invalid '+key);
-    if (o.x > 900 || o.y > 1600 || o.target?.[0]>900 || o.target?.[1]>1600 ||
-      (tuple(o.box,4) && (o.box[0]+o.box[2]>900 || o.box[1]+o.box[3]>1600))) warnings.push(name + ': overlaps Shorts UI risk zone.');
+    if (height >= width && (o.x > 900 || o.y > 1600 || o.target?.[0]>900 || o.target?.[1]>1600 ||
+      (tuple(o.box,4) && (o.box[0]+o.box[2]>900 || o.box[1]+o.box[3]>1600)))) warnings.push(name + ': overlaps Shorts UI risk zone.');
   });
   list(e.headlines, 'Headlines').forEach((h, i) => {
     const label = 'Headline ' + (i + 1);

@@ -16,7 +16,10 @@ const TIER_HEX = {
 
 const p = project(process.argv[2]);
 const cliFormat = arg('--format', '').trim().toLowerCase();
+const seq = p.edit.sequence || {};
+const seqIsLandscape = (seq.width || 1080) > (seq.height || 1920);
 const c = p.edit.cover;
+const inferredFormat = cliFormat || (c?.formats == null && seqIsLandscape ? 'landscape' : '');
 const { video, duration } = probeMedia(p.edit.source);
 if (!video || !(duration > 0)) throw new Error('Source is not a playable video.');
 const problems = coverProblems(c, duration, true);
@@ -35,7 +38,7 @@ try {
 }
 
 const prepArgs = [p.dir];
-if (cliFormat) prepArgs.push('--format', cliFormat);
+if (inferredFormat) prepArgs.push('--format', inferredFormat);
 python('cover_prep.py', prepArgs);
 
 const metaPath = path.join(p.media, 'cover-meta.json');
@@ -313,6 +316,10 @@ function buildLandscape() {
   }
 
   renderAndSave(b.args, p.coverLandscapePcraft, p.coverLandscapeJpg, p.name + ' - cover-16x9.jpg');
+  if (seqIsLandscape && fs.existsSync(p.coverLandscapeJpg)) {
+    const outDir = path.join(cfg.output, p.name);
+    if (fs.existsSync(outDir)) fs.copyFileSync(p.coverLandscapeJpg, path.join(outDir, p.name + ' - cover.jpg'));
+  }
 }
 
 if (formats.includes('vertical')) buildVertical();

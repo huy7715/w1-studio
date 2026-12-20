@@ -6,12 +6,23 @@ const { cfg, slug, projectPaths, filmcraft, probe } = require('./lib.cjs');
 const { withSourceLock } = require('./storage-paths.cjs');
 
 (async () => {
-  const video = process.argv[2];
-  if (!video) throw new Error('usage: new <video file in input folder> [-Name name]');
+  const args = process.argv.slice(2);
+  let video = '', rawName = '', format = 'short';
+  while (args.length) {
+    const a = args.shift();
+    if (a === '--format') {
+      if (!args.length) throw new Error('Missing value for --format (short or landscape).');
+      format = args.shift().toLowerCase();
+      if (!['short', 'landscape'].includes(format)) throw new Error('Unsupported --format: ' + format + ' (use short or landscape).');
+    } else if (!video) video = a;
+    else if (!rawName) rawName = a;
+    else throw new Error('Unexpected argument: ' + a);
+  }
+  if (!video) throw new Error('usage: new <video file in input folder> [-Name name] [-Format short|landscape]');
   const source = path.isAbsolute(video) ? video : path.join(cfg.input, video);
   if (!fs.existsSync(source)) throw new Error('Video not found: ' + source);
 
-  const name = slug(process.argv[3] || path.parse(source).name);
+  const name = slug(rawName || path.parse(source).name);
   const p = projectPaths(name);
   if (fs.existsSync(p.editPath)) throw new Error('Project already exists: ' + p.dir);
 
@@ -34,9 +45,21 @@ const { withSourceLock } = require('./storage-paths.cjs');
     edit.name = name;
     edit.source = source.replace(/\\/g, '/');
     edit._source = { width: info.width, height: info.height, fps: info.fps, seconds: +info.seconds.toFixed(3), frames: info.frames };
-    edit._status = 'draft - template values below come from the Kalista example; rewrite clips/headlines/cues for this video';
+    if (format === 'landscape') {
+      edit.sequence = { width: 1920, height: 1080, fps: 60 };
+      const cleanTitle = path.parse(source).name;
+      edit.title = cleanTitle;
+      edit.cover = { frameSeconds: 0, formats: ['landscape'], line1: cleanTitle.slice(0, 32), line2: '' };
+      edit.youtube = {
+        title: cleanTitle.slice(0, 100),
+        description: 'Video gameplay full 16:9 cùng W1 Play!\n\nĐăng ký kênh để xem thêm highlight & livestream mỗi ngày nhé!',
+        tags: ['w1 play', 'gaming', 'gameplay'],
+      };
+      delete edit.layout;
+    }
+    edit._status = 'draft - template values below come from the example; rewrite clips/headlines/cues for this video';
     fs.writeFileSync(p.editPath, JSON.stringify(edit, null, 2) + '\n');
-    console.log('Project created: ' + p.dir);
+    console.log(`Project created (${format}): ${p.dir}`);
     console.log('Next: .\\yt.ps1 review ' + name + '   (contact sheet of the source)');
   });
 })().catch((err) => { console.error(err.message); process.exitCode = 1; });

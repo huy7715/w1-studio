@@ -7,7 +7,11 @@ const { pipeline } = require('node:stream');
 const { StringDecoder } = require('node:string_decoder');
 const { cfg, slug, projectPaths } = require('../pipeline/lib.cjs');
 const { validate } = require('../pipeline/validate.cjs');
+const { runPreflight } = require('../pipeline/preflight.cjs');
 const { youtubeStatus, uploadOptions } = require('../pipeline/youtube-upload.cjs');
+const { livestreamDir, thumbnailsDir, MAX_THUMB_BYTES, THUMB_ERROR, getLiveInfo, listStreams,
+  listActiveOrUpcomingBroadcasts, createBroadcast, updateActiveBroadcast,
+  bindBroadcastToStream, getCheatSheetText, saveCheatSheetText, saveUploadedThumbnail } = require('../pipeline/youtube-live.cjs');
 const { readEdit, withEditLock, commitEdit } = require('../pipeline/project-edit.cjs');
 
 const { pinned, cachePath, sourceReferences, withSourceLock } = require('../pipeline/storage-paths.cjs');
@@ -101,7 +105,9 @@ const MIME = {
 const STATIC = new Map([['/', 'index.html'], ['/index.html', 'index.html'], ['/app.js', 'app.js'], ['/ai-script.js', 'ai-script.js'], ['/storyboard-view.js', 'storyboard-view.js'], ['/cover-editor.js', 'cover-editor.js'], ['/style.css', 'style.css']]);
 const MEDIA_EXT = new Set(Object.keys(MIME).filter((ext) => !['.html', '.js', '.css', '.ico'].includes(ext)));
 const DEVICE = /^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)/i;
-const HEALTH = { app: 'w1-studio', ok: true };
+const { timeoutMs, TASKKILL, killArgs, running, killTree } = require('../pipeline/worker-process.cjs');
+const DEFAULT_STEP_TIMEOUT_MS = timeoutMs(process.env.W1_JOB_STEP_TIMEOUT_MS, 45 * 60 * 1000);
+const getHealth = () => runPreflight(cfg);
 
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -277,6 +283,8 @@ function voices() {
   return list;
 }
 
+const isLandscapeEdit = (edit) => (edit?.sequence?.width ?? 1080) > (edit?.sequence?.height ?? 1920);
+
 function projectSummary(name) {
   const p = safeProject(name);
   const out = path.join(cfg.output, name);
@@ -285,6 +293,7 @@ function projectSummary(name) {
   return {
     name,
     title: edit?.youtube?.title || edit?.title || name,
+    isLandscape: isLandscapeEdit(edit),
     state: fs.existsSync(path.join(out, name + '.mp4')) ? 'done' : fs.existsSync(path.join(p.review, 'storyboard.jpg')) ? 'storyboard' : 'draft',
     seconds: validation?.totalSec || 0,
     problems: validation?.errors.length ?? 1,
@@ -293,7 +302,7 @@ function projectSummary(name) {
   };
 }
 
-function projectFiles(p) {
+function projectFiles(p, edit = null) {
   const out = path.join(cfg.output, p.name);
   const f = (file) => {
     try {
@@ -304,6 +313,11 @@ function projectFiles(p) {
   };
   let youtubeTxt = null;
   try { youtubeTxt = fs.readFileSync(authorizedPath(path.join(out, 'youtube.txt')), 'utf8').replace(/^\ufeff/, ''); } catch {}
+  let published = null;
+  try { published = JSON.parse(fs.readFileSync(authorizedPath(path.join(out, 'published.json')), 'utf8')); } catch {}
+  const videoInfo = f(path.join(out, p.name + '.mp4'));
+  const editMtime = fs.statSync(p.editPath, { throwIfNoEntry: false })?.mtimeMs || 0;
+  const staleExport = Boolean(videoInfo && editMtime > videoInfo.mtime + 1500);
   const voFiles = {};
   try {
     for (const item of fs.readdirSync(p.media, { withFileTypes: true })) {
@@ -313,13 +327,18 @@ function projectFiles(p) {
       if (info) voFiles[lineName] = info;
     }
   } catch {}
+  const landscape = isLandscapeEdit(edit);
   return {
     storyboard: f(path.join(p.review, 'storyboard.jpg')),
-    cover: f(path.join(out, p.name + ' - cover.jpg')) || f(p.coverJpg),
-    video: f(path.join(out, p.name + '.mp4')),
+    cover: landscape
+      ? (f(path.join(out, p.name + ' - cover-16x9.jpg')) || f(p.coverLandscapeJpg) || f(path.join(out, p.name + ' - cover.jpg')) || f(p.coverJpg))
+      : (f(path.join(out, p.name + ' - cover.jpg')) || f(p.coverJpg)),
+    video: videoInfo,
     outputDir: out,
     projectDir: p.dir,
     youtubeTxt,
+    published,
+    staleExport,
     voFiles,
   };
 }
@@ -438,12 +457,27 @@ function stepsFor(action, name, opts) {
       nodeStep('Building cover image', 'build-cover.cjs', name),
       nodeStep('Rendering video (only changed parts)', 'render-remotion.cjs', name, ...(opts.noCache === true ? ['--no-cache'] : [])),
     ];
-    case 'new': return [nodeStep('Creating project', 'new-project.cjs', opts.video, name)];
+    case 'longform-gpu': {
+      const targetMin = Math.max(5, Math.min(60, Number(opts.targetMin) || 22));
+      return [
+        nodeStep('Building 16:9 cover image', 'build-cover.cjs', name, '--format', 'landscape'),
+        nodeStep(`Fast GPU NVENC render (~${targetMin} min + Intro/Outro)`, 'render-longform-gpu.cjs', name,
+          '--target-min', String(targetMin), '--reanalyze',
+          ...(opts.noIntro ? ['--no-intro'] : []), ...(opts.noOutro ? ['--no-outro'] : [])),
+      ];
+    }
+    case 'new': return [nodeStep('Creating project', 'new-project.cjs', opts.video, name, '--format', opts.format === 'landscape' ? 'landscape' : 'short')];
     case 'fetch': {
-      const args = ['-f', 'bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best',
-        '--merge-output-format', 'mp4', '--ffmpeg-location', path.dirname(cfg.ffmpeg), '--newline',
-        '-o', path.join(cfg.input, opts.name ? safeName(slug(opts.name)) + '.%(ext)s' : '%(title).60s.%(ext)s'), '--', opts.url];
-      return [{ label: 'Downloading video (1080p)', cmd: path.join(path.dirname(cfg.python), 'yt-dlp.exe'), args }];
+      const section = typeof opts.section === 'string' ? opts.section.trim() : '';
+      const dlSec = section ? (section.startsWith('*') ? section : '*' + section) : '';
+      const quality = ['1080p30', '1080p60', '720p'].includes(opts.quality) ? opts.quality : '1080p30';
+      const args = ['--url', opts.url, '--quality', quality];
+      if (opts.name) args.push('--name', safeName(slug(opts.name)));
+      if (dlSec) args.push('--section', dlSec);
+      const label = dlSec
+        ? `Downloading clip ${dlSec} (${quality})`
+        : `Downloading video (${quality})`;
+      return [nodeStep(label, 'fetch-youtube.cjs', ...args)];
     }
     default: throw new HttpError(400, 'Unknown job action.');
   }
@@ -510,7 +544,7 @@ function finish(j, status, error) {
 function startJob(action, project, opts, preparedSteps) {
   if (shuttingDown || active(job)) throw new HttpError(409, 'Wait for the current task to finish or stop first.');
   const steps = preparedSteps || stepsFor(action, project, opts);
-  const titles = { check: 'Check for problems', highlights: 'Find highlight moments', 'trim-silence': 'Auto-trim silences', script: 'AI script suggestions', storyboard: 'Storyboard preview', voice: 'Voice-over', cover: 'Cover image', render: 'Make final video', new: 'Create project', fetch: 'Download from YouTube',
+  const titles = { 'longform-gpu': 'Render 16:9 video', check: 'Check for problems', highlights: 'Find highlight moments', 'trim-silence': 'Auto-trim silences', script: 'AI script suggestions', storyboard: 'Storyboard preview', voice: 'Voice-over', cover: 'Cover image', render: 'Make final video', new: 'Create project', fetch: 'Download from YouTube',
     'youtube-auth': 'Connect YouTube', 'upload-youtube': 'Upload YouTube' };
   const j = { id: ++jobSeq, action, title: action === 'daily-news' ? 'Render Daily News' : titles[action], project, steps, step: -1, status: 'running',
     progress: null, log: [], started: Date.now(), child: null };
@@ -527,7 +561,7 @@ function startJob(action, project, opts, preparedSteps) {
       const secrets = readSecrets();
       const childEnv = { ...process.env, HF_HOME: cfg.hfCache || '', PYTHONIOENCODING: 'utf-8', FORCE_COLOR: '0' };
       if (secrets.geminiApiKey) childEnv.GEMINI_API_KEY = secrets.geminiApiKey;
-      if (project && action !== 'new' && action !== 'daily-news') {
+      if (project && action !== 'new' && action !== 'daily-news' && !(action === 'upload-youtube' && opts.dailyNews)) {
         const p = safeProject(project);
         validateEditPaths(readEdit(p.editPath).edit, p);
       }
@@ -537,17 +571,25 @@ function startJob(action, project, opts, preparedSteps) {
       addLog(j, '✖ ' + err.message);
       return finish(j, 'failed', step.label + ' could not start.');
     }
-    const worker = { child };
+    const worker = { child, timedOut: false };
     j.child = worker;
+    const stepTimeoutMs = timeoutMs(step.timeoutMs, DEFAULT_STEP_TIMEOUT_MS);
+    const timer = setTimeout(() => {
+      if (!running(child) || j.child !== worker || j !== job || j.status !== 'running') return;
+      worker.timedOut = true;
+      addLog(j, `✖ "${step.label}" timed out after ${Math.round(stepTimeoutMs / 1000)}s. Stopping worker...`);
+      cancelJob(j).catch(() => { /* Stop remains retryable until close. */ });
+    }, stepTimeoutMs);
     const flushOut = collectLines(child.stdout, (line) => addLog(j, line));
     const flushErr = collectLines(child.stderr, (line) => addLog(j, line));
     child.on('error', (err) => { addLog(j, '✖ ' + err.message); });
     worker.closed = new Promise((resolve) => child.once('close', (code) => {
+      clearTimeout(timer);
       flushOut();
       flushErr();
       worker.isClosed = true;
       resolve();
-      if (j.status === 'cancelling') return;
+      if (j.status === 'cancelling' || worker.timedOut) return;
       j.child = null;
       if (j !== job || j.status !== 'running') return;
       if (code === 0) runNext();
@@ -556,24 +598,6 @@ function startJob(action, project, opts, preparedSteps) {
   };
   runNext();
   return jobView(j);
-}
-
-const TASKKILL = process.platform === 'win32' ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe') : null;
-const killArgs = (pid) => ['/pid', String(pid), '/T', '/F'];
-
-function killWorker(worker) {
-  if (!worker?.child.pid || worker.isClosed) return Promise.resolve();
-  if (!TASKKILL) {
-    if (worker.child.kill('SIGTERM')) return Promise.resolve();
-    return Promise.reject(new Error('Could not signal the child process.'));
-  }
-  return new Promise((resolve, reject) => {
-    execFile(TASKKILL, killArgs(worker.child.pid), { windowsHide: true, timeout: 10000 }, (err, _out, stderr) => {
-      if (err && !worker.isClosed && worker.child.exitCode === null && worker.child.signalCode === null) {
-        reject(new Error(stderr.trim() || err.message));
-      } else resolve();
-    });
-  });
 }
 
 function waitClosed(worker) {
@@ -589,15 +613,18 @@ function cancelJob(j) {
   if (j.cancel) return j.cancel;
   if (j.status !== 'running') return Promise.resolve();
   const worker = j.child;
+  const stopped = () => {
+    j.child = null;
+    if (worker?.timedOut) finish(j, 'failed', j.steps[j.step].label + ' timed out. See the log for details.');
+    else finish(j, 'cancelled');
+  };
   j.status = 'cancelling';
   state(j);
   j.cancel = (async () => {
     try {
-      await killWorker(worker);
+      await killTree(worker?.child);
       await waitClosed(worker);
-      j.child = null;
-      addLog(j, '■ Task stopped.');
-      finish(j, 'cancelled');
+      stopped();
     } catch (err) {
       addLog(j, '✖ Could not stop the task: ' + err.message);
       if (worker?.isClosed) {
@@ -608,8 +635,7 @@ function cancelJob(j) {
         state(j);
         worker?.closed.then(() => {
           if (j.status === 'cancelling' && !j.cancel) {
-            j.child = null;
-            finish(j, 'cancelled');
+            stopped();
           }
         });
       }
@@ -629,7 +655,7 @@ function requestCancel(j) {
 
 function stopWorkerOnExit() {
   const worker = active(job) ? job.child : null;
-  if (!worker?.child.pid || worker.isClosed) return;
+  if (!running(worker?.child) || worker.isClosed) return;
   try {
     if (TASKKILL) execFileSync(TASKKILL, killArgs(worker.child.pid), { windowsHide: true, stdio: 'ignore', timeout: 5000 });
     else worker.child.kill('SIGKILL');
@@ -736,11 +762,29 @@ function currentRevision(p, expected) {
 }
 
 STATIC.set('/daily-news.js', 'daily-news.js');
+STATIC.set('/livestream.js', 'livestream.js');
 STATIC.set('/w1-studio.ico', 'w1-studio.ico');
 const dailyNews = require('./daily-news.cjs')({ cfg, BGM_DIR, safeName, safeFilename, authorizedPath, readBody,
-  readSecrets, send, serveFile, HttpError,
-  rendering: name => active(job) && job.action === 'daily-news' && job.project.toLowerCase() === name.toLowerCase(),
-  startRender: (name,args) => startJob('daily-news', name, {}, [nodeStep('Audio, captions and Remotion', 'daily-news.cjs', ...args)]) });
+  readSecrets, send, serveFile, HttpError, uploadOptions,
+  rendering: name => active(job) && (job.action === 'daily-news' || job.action === 'upload-youtube') && job.project?.toLowerCase() === name.toLowerCase(),
+  startRender: (name,args) => startJob('daily-news', name, {}, [nodeStep('Audio, captions and Remotion', 'daily-news.cjs', ...args)]),
+  startUpload: (name,args) => startJob('upload-youtube', name, { dailyNews: true }, [nodeStep('Upload Daily News to YouTube', 'youtube-upload.cjs', ...args)]) });
+
+function launchExplorer(target, selectFile = false) {
+  const winTarget = path.win32.resolve(target);
+  const args = selectFile ? ['/select,', winTarget] : [winTarget];
+  return new Promise((resolve, reject) => {
+    const child = spawn('explorer.exe', args, { detached: true, stdio: 'ignore', windowsHide: false });
+    child.once('error', (err) => {
+      console.error('Explorer launch failed:', err.message);
+      reject(new HttpError(500, 'Could not start File Explorer.'));
+    });
+    child.once('spawn', () => {
+      child.unref();
+      resolve();
+    });
+  });
+}
 
 async function handle(req, res) {
   authorizeRequest(req);
@@ -760,7 +804,7 @@ async function handle(req, res) {
   const [api, a, b, c] = parts;
   if (api === 'api' && a === 'daily-news') return dailyNews(req,res,parts.slice(2),url);
   if (api !== 'api' || parts.length > 4) throw new HttpError(404, 'Not found.');
-  if (a === 'health' && !b && M === 'GET') return send(res, 200, HEALTH);
+  if (a === 'health' && !b && M === 'GET') return send(res, 200, getHealth());
 
   if (a === 'youtube' && !c) {
     if (M === 'GET' && b === 'status') return send(res, 200, youtubeStatus());
@@ -769,6 +813,99 @@ async function handle(req, res) {
       return send(res, 200, startJob('youtube-auth', null, {}, [
         nodeStep('Approve access in your browser', 'youtube-upload.cjs', '--auth'),
       ]));
+    }
+  }
+
+  if (a === 'livestream') {
+    if (M === 'GET' && b === 'info' && !c) return send(res, 200, getLiveInfo());
+    if (read && b === 'thumbnail' && c) {
+      if (path.basename(c) !== c || !MEDIA_EXT.has(path.extname(c).toLowerCase())) {
+        throw new HttpError(403, 'Invalid thumbnail name.');
+      }
+      const file = path.join(thumbnailsDir, c);
+      if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) throw new HttpError(404, 'Thumbnail not found.');
+      return serveFile(req, res, file);
+    }
+    if (M === 'GET' && b === 'streams' && !c) {
+      try {
+        return send(res, 200, { ok: true, streams: await listStreams() });
+      } catch (err) {
+        return send(res, 200, { ok: false, error: err.message, streams: [] });
+      }
+    }
+    if (M === 'GET' && b === 'broadcasts' && !c) {
+      try {
+        return send(res, 200, { ok: true, broadcasts: await listActiveOrUpcomingBroadcasts() });
+      } catch (err) {
+        return send(res, 200, { ok: false, error: err.message, broadcasts: [] });
+      }
+    }
+    if (M === 'POST' && b === 'create' && !c) {
+      const body = await readBody(req);
+      try {
+        const result = await createBroadcast(body, { dryRun: Boolean(body.dryRun) });
+        return send(res, 200, result);
+      } catch (err) {
+        throw new HttpError(400, err.message);
+      }
+    }
+    if (M === 'POST' && b === 'update-active' && !c) {
+      const body = await readBody(req);
+      try {
+        const result = await updateActiveBroadcast(body);
+        return send(res, 200, result);
+      } catch (err) {
+        throw new HttpError(400, err.message);
+      }
+    }
+    if (M === 'POST' && b === 'bind' && !c) {
+      const body = await readBody(req);
+      try {
+        return send(res, 200, await bindBroadcastToStream(body.broadcastId, body.streamId));
+      } catch (err) {
+        throw new HttpError(400, err.message);
+      }
+    }
+    if (M === 'GET' && b === 'cheat-sheet' && !c) {
+      return send(res, 200, { text: getCheatSheetText() });
+    }
+    if (M === 'PUT' && b === 'cheat-sheet' && !c) {
+      const body = await readBody(req);
+      try {
+        return send(res, 200, saveCheatSheetText(body.text));
+      } catch (err) {
+        throw new HttpError(400, err.message);
+      }
+    }
+    if (M === 'POST' && b === 'upload-thumbnail' && !c) {
+      const filename = url.searchParams.get('filename') || 'live-custom.jpg';
+      const chunks = [];
+      let total = 0;
+      if (Number(req.headers['content-length']) > MAX_THUMB_BYTES) throw new HttpError(413, THUMB_ERROR);
+      for await (const chunk of req) {
+        total += chunk.length;
+        if (total > MAX_THUMB_BYTES) throw new HttpError(413, THUMB_ERROR);
+        chunks.push(chunk);
+      }
+      try {
+        return send(res, 200, saveUploadedThumbnail(filename, Buffer.concat(chunks)));
+      } catch (err) {
+        throw new HttpError(400, err.message);
+      }
+    }
+    if (M === 'POST' && b === 'open-folder' && !c) {
+      const body = (req.headers['transfer-encoding'] || Number(req.headers['content-length'])) ? await readBody(req) : {};
+      const map = {
+        root: livestreamDir,
+        thumbnails: thumbnailsDir,
+        overlays: path.join(livestreamDir, '02-obs-overlays'),
+        audio: path.join(livestreamDir, '03-audio-alerts'),
+        branding: path.join(livestreamDir, '04-branding-intro'),
+      };
+      const target = map[body.target] || livestreamDir;
+      fs.mkdirSync(target, { recursive: true });
+      await launchExplorer(target, false);
+      return send(res, 200, { ok: true, target });
     }
   }
 
@@ -879,13 +1016,25 @@ async function handle(req, res) {
           throw new HttpError(400, 'Please paste a YouTube link (youtube.com or youtu.be).');
         }
         if (body.name != null && typeof body.name !== 'string') throw new HttpError(400, 'Enter a valid file name.');
+        if (body.section != null) {
+          if (typeof body.section !== 'string' || body.section.length > 60) throw new HttpError(400, 'Invalid time section.');
+          const sec = body.section.trim().replace(/^\*/, '');
+          if (sec && !/^\d{1,2}:\d{2}(?::\d{2})?-\d{1,2}:\d{2}(?::\d{2})?$/.test(sec)) {
+            throw new HttpError(400, 'Đoạn thời gian cần dạng MM:SS-MM:SS hoặc HH:MM:SS-HH:MM:SS (VD: 10:00-15:00).');
+          }
+        }
+        if (body.quality != null && !['1080p30', '1080p60', '720p'].includes(body.quality)) {
+          throw new HttpError(400, 'Quality must be 1080p30, 1080p60, or 720p.');
+        }
         folderRoot(cfg.input);
       } else if (action === 'new') {
         if (body.name != null && typeof body.name !== 'string') throw new HttpError(400, 'Enter a valid project name.');
+        body.format = body.format || 'short';
+        if (!['short', 'landscape'].includes(body.format)) throw new HttpError(400, 'Format must be short or landscape.');
         body.video = pickInput(body.video);
         name = safeName(slug(body.name || path.parse(body.video).name));
         if (fs.existsSync(safeProject(name).editPath)) throw new HttpError(409, 'A project with that name already exists.');
-      } else if (['check', 'highlights', 'trim-silence', 'script', 'storyboard', 'voice', 'cover', 'render'].includes(action)) {
+      } else if (['check', 'highlights', 'trim-silence', 'script', 'storyboard', 'voice', 'cover', 'render', 'longform-gpu'].includes(action)) {
         const p = safeProject(body.project);
         if (!fs.existsSync(p.editPath)) throw new HttpError(404, 'Project not found.');
         name = p.name;
@@ -899,9 +1048,7 @@ async function handle(req, res) {
     const target = authorizedPath(body.path);
     const st = fs.statSync(target, { throwIfNoEntry: false });
     if (!st) throw new HttpError(404, 'File or folder not found.');
-    execFile('explorer.exe', st.isFile() ? ['/select,', target] : [target], { windowsHide: true }, (err) => {
-      if (err && err.code === 'ENOENT') console.error('Explorer is unavailable:', err.message);
-    });
+    await launchExplorer(target, st.isFile());
     return send(res, 200, { ok: true });
   }
   if (a === 'validate' && !b && M === 'POST') return send(res, 200, validate(await readBody(req)));
@@ -924,7 +1071,7 @@ async function handle(req, res) {
       const { edit, revision } = readEdit(p.editPath);
       let highlights = null;
       try { highlights = JSON.parse(fs.readFileSync(path.join(p.review, 'highlights.json'), 'utf8')); } catch {}
-      return send(res, 200, { name: p.name, edit, revision, validation: validate(edit), files: projectFiles(p), snapshots: snapshots(p), highlights, storyboardMeta: storyboardMeta(p), ...aiScriptState(p) });
+      return send(res, 200, { name: p.name, edit, revision, validation: validate(edit), files: projectFiles(p, edit), snapshots: snapshots(p), highlights, storyboardMeta: storyboardMeta(p), ...aiScriptState(p) });
     }
     if (c === 'edit' && M === 'PUT') {
       const { edit, expectedRevision } = await readBody(req);
@@ -1032,13 +1179,13 @@ function checkRunningStudio(port) {
       res.setEncoding('utf8');
       res.on('data', (chunk) => {
         data += chunk;
-        if (data.length > 1024) { resolve(false); res.destroy(); }
+        if (data.length > 16384) { resolve(false); res.destroy(); }
       });
       res.on('error', () => resolve(false));
       res.on('end', () => {
         try {
           const reply = JSON.parse(data);
-          resolve(reply.app === HEALTH.app && reply.ok === true);
+          resolve(reply.app === 'w1-studio' && typeof reply.ok === 'boolean');
         } catch { resolve(false); }
       });
     });

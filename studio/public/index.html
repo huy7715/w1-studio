@@ -29,6 +29,7 @@
     <aside class="sidebar">
       <button class="btn primary block" id="newBtn">＋ New video</button>
       <button class="btn block" id="dailyNewsBtn" aria-controls="dailyWorkspace" aria-expanded="false">📰 Daily News</button>
+      <button class="btn block" id="livestreamBtn" aria-controls="livestreamWorkspace" aria-expanded="false">🔴 Livestream</button>
       <h3>Your projects</h3>
       <div id="projectList" class="project-list"></div>
       <div class="sidebar-foot">
@@ -51,6 +52,7 @@
       </div>
     </main>
     <main id="dailyWorkspace" class="main hidden" aria-label="Daily News"></main>
+    <main id="livestreamWorkspace" class="main hidden" aria-label="Livestream"></main>
   </div>
 
   <template id="youtubeControls">
@@ -59,14 +61,26 @@
       <div class="txt" style="min-width:0">
         <b>Upload the last export</b>
         <span id="youtubeHint" role="status" style="overflow-wrap:anywhere">Checking YouTube setup…</span>
-        <div class="add-row" role="group" aria-label="Upload YouTube" aria-describedby="youtubeHint">
+        <div id="youtubeStaleWarn" class="live-status warn hidden" style="margin:6px 0"></div>
+        <div class="add-row" role="group" aria-label="Upload YouTube" aria-describedby="youtubeHint" style="flex-wrap:wrap">
           <select id="youtubePrivacy" aria-label="YouTube privacy" style="width:auto">
             <option value="private">Private</option>
             <option value="unlisted">Unlisted</option>
             <option value="public">Public</option>
           </select>
-          <button class="btn" id="youtubeUpload" disabled>Upload YouTube</button>
+          <input type="datetime-local" id="youtubePublishAt" aria-label="Hẹn giờ đăng (giờ VN)" title="Hẹn giờ đăng (để trống = đăng ngay)" style="width:auto">
+          <label class="check" style="margin:0"><input type="checkbox" id="youtubeNoThumb"> Bỏ ảnh bìa</label>
+          <button class="btn primary" id="youtubeUpload" disabled>Upload YouTube</button>
           <button class="btn small ghost" id="youtubeConnect" disabled>Connect YouTube</button>
+        </div>
+        <div id="youtubePublishedBox" class="live-status ok hidden" style="margin-top:8px"></div>
+        <div id="youtubePinBox" class="hidden" style="margin-top:8px">
+          <label style="display:grid;gap:4px;font-size:13px">💬 Bình luận ghim mồi (kéo tương tác &amp; sub sau khi đăng)
+            <div class="add-row">
+              <input id="youtubePinInput" style="flex:1" placeholder="Gõ câu hỏi mồi bình luận...">
+              <button type="button" class="btn small" id="youtubePinCopy">📋 Copy</button>
+            </div>
+          </label>
         </div>
       </div>
     </div>
@@ -82,11 +96,25 @@
       </div>
       <div data-pane="youtube">
         <label>YouTube link<input name="url" placeholder="https://www.youtube.com/watch?v=..." autocomplete="off"></label>
+        <label>Đoạn thời gian <span class="hint">(tuỳ chọn — cắt thẳng từ VOD Live dài, VD: 10:00-15:00 hoặc 1:05:20-1:08:00)</span><input name="section" placeholder="Để trống nếu tải cả video" autocomplete="off"></label>
+        <label>Chất lượng tải
+          <select name="quality">
+            <option value="1080p30" selected>1080p 30fps (Nhanh · khuyên dùng cho Shorts)</option>
+            <option value="1080p60">1080p 60fps (Siêu mượt · file nặng gấp đôi)</option>
+            <option value="720p">720p (Nhanh nhất)</option>
+          </select>
+        </label>
         <label>Short name for the file <span class="hint">(optional, e.g. kaisa-pentakill)</span><input name="fname" autocomplete="off"></label>
-        <p class="hint">The video must be Public or Unlisted. It downloads in Full HD into your input folder, then you can create a project from it.</p>
+        <p class="hint">Video phải ở chế độ Công khai hoặc Không công khai. Đoạn dài (≥ 10 phút) sẽ tự động tải đa luồng rồi cắt ở máy cho nhanh gấp 5–10x.</p>
       </div>
       <div data-pane="file" class="hidden">
         <label>Video file<select name="video" id="videoSelect"></select></label>
+        <label>Định dạng video
+          <select name="format" id="videoFormat">
+            <option value="short">📱 Short (9:16 dọc · tối đa 3 phút)</option>
+            <option value="landscape">📺 Video dài (16:9 ngang · không giới hạn thời lượng)</option>
+          </select>
+        </label>
         <label>Project name <span class="hint">(optional)</span><input name="pname" autocomplete="off" placeholder="e.g. kaisa-teemo-short"></label>
         <p class="hint">Tip: copy video files into the input folder, then click “Refresh”.</p>
       </div>
@@ -181,5 +209,6 @@
   <script src="/cover-editor.js"></script>
   <script src="/app.js"></script>
   <script src="/daily-news.js"></script>
+  <script src="/livestream.js"></script>
 </body>
 </html>

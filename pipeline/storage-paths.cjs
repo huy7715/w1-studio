@@ -22,16 +22,27 @@ function pinned(target) {
   return current;
 }
 
-function checkedProject(name) {
-  if (!/^[a-z0-9][a-z0-9-]{0,80}$/i.test(name) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(name)) {
+function checkProjectName(name) {
+  if (typeof name !== 'string' || !/^[a-z0-9][a-z0-9-]{0,80}$/i.test(name) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(name)) {
     throw refused('Invalid project name.');
   }
+}
+
+function checkedInput(name) {
+  pinned(cfg.input);
+  if (name && (/[<>:"/\\|?*%\x00-\x1f]|[. ]$/.test(name) ||
+      /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(\.|$)/i.test(name))) throw refused('Enter a plain download filename.');
+}
+
+function checkedProject(name) {
+  checkProjectName(name);
   const p = projectPaths(name);
   for (const entry of [p.editPath, p.media, p.build, p.review, path.join(p.build, 'snapshots')]) pinned(entry);
   return p;
 }
 
 function cachePath(name) {
+  checkProjectName(name);
   return pinned(path.join(cfg.remotion, 'public', 'projects', name));
 }
 
@@ -44,9 +55,11 @@ function sourceReferences(project, source) {
     if (!entry.isDirectory()) continue;
     try {
       const manifest = pinned(path.join(cfg.projects, entry.name, 'edit.json'));
+      if (!fs.lstatSync(manifest, { throwIfNoEntry: false })) continue;
       const other = readEdit(manifest).edit.source;
       if (typeof other !== 'string' || !path.isAbsolute(other)) throw new Error('Missing source');
-      const st = fs.statSync(other, { bigint: true });
+      const st = fs.statSync(other, { bigint: true, throwIfNoEntry: false });
+      if (!st) continue;
       if (!st.isFile()) throw new Error('Invalid source');
       if ((st.ino && st.ino === original.ino && st.dev === original.dev) ||
           !path.relative(fs.realpathSync.native(source), fs.realpathSync.native(other))) sharedBy.push(entry.name);
@@ -73,17 +86,12 @@ async function withSourceLock(source, work) {
   );
 }
 
-module.exports = { pinned, checkedProject, cachePath, sourceReferences, withSourceLock };
+module.exports = { pinned, checkedInput, checkedProject, cachePath, sourceReferences, withSourceLock };
 
 if (require.main === module) {
   (async () => {
     const [action, name, ...flags] = process.argv.slice(2);
-    if (action === 'input') {
-      pinned(cfg.input);
-      if (name && (/[<>:"/\\|?*%\x00-\x1f]|[. ]$/.test(name) ||
-          /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(\.|$)/i.test(name))) throw refused('Enter a plain download filename.');
-      return;
-    }
+    if (action === 'input') return checkedInput(name);
     const p = checkedProject(name);
     if (action === 'project') return;
     if (action !== 'clean') throw new Error('Unknown operation.');

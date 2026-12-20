@@ -294,7 +294,7 @@ async function renderSegments() {
   }
   const useApi = renderer?.openBrowser && renderer.selectComposition && renderer.renderMedia;
   if (!useApi) console.log('Renderer API unavailable, using the Remotion CLI.');
-  const browser = useApi ? await renderer.openBrowser('chrome') : null;
+  const browser = useApi ? await renderer.openBrowser('chrome', { chromiumOptions: { gl: 'angle' } }) : null;
   try {
     const options = { serveUrl: bundleDir, inputProps, puppeteerInstance: browser };
     const composition = browser ? await renderer.selectComposition({ ...options, id: 'ShortsPro' }) : null;
@@ -305,7 +305,7 @@ async function renderSegments() {
       console.log(`Rendering segment #${seg.i + 1} (frames ${start}-${end})...`);
       if (browser) {
         await renderer.renderMedia({ ...options, composition, codec: 'h264', crf: 16, x264Preset: 'veryfast', imageFormat: 'jpeg',
-          frameRange: [start, end], outputLocation: temp, overwrite: true });
+          hardwareAcceleration: 'if-possible', frameRange: [start, end], outputLocation: temp, overwrite: true });
       } else {
         execFileSync(process.execPath, [remotionCli, 'render', bundleDir, 'ShortsPro', temp,
           '--props', propsPath, '--frames', `${start}-${end}`, '--crf', '16', '--x264-preset', 'veryfast'],
@@ -330,9 +330,14 @@ function publish() {
   const sizeMb = (fs.statSync(outMp4).size / 1048576).toFixed(1);
   console.log(`Exported: ${outMp4} (${sizeMb} MB)`);
 
-  if (fs.existsSync(p.coverJpg)) {
-    fs.copyFileSync(p.coverJpg, path.join(outDir, p.name + ' - cover.jpg'));
-    console.log('  cover copied');
+  const seqIsLandscape = (e.sequence?.width || 1080) > (e.sequence?.height || 1920);
+  const primaryCover = (seqIsLandscape && fs.existsSync(p.coverLandscapeJpg)) ? p.coverLandscapeJpg : p.coverJpg;
+  if (fs.existsSync(primaryCover)) {
+    fs.copyFileSync(primaryCover, path.join(outDir, p.name + ' - cover.jpg'));
+    if (seqIsLandscape && fs.existsSync(p.coverLandscapeJpg)) {
+      fs.copyFileSync(p.coverLandscapeJpg, path.join(outDir, p.name + ' - cover-16x9.jpg'));
+    }
+    console.log('  cover copied (' + path.basename(primaryCover) + ')');
   }
   const yt = e.youtube || {};
   const txt = [
