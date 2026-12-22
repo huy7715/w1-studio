@@ -761,6 +761,7 @@ function currentRevision(p, expected) {
   return current;
 }
 
+for (const file of ['music-detect.js','music-sync.js','timeline-core.js','timeline.js','editing.css']) STATIC.set('/'+file,file);
 STATIC.set('/daily-news.js', 'daily-news.js');
 STATIC.set('/livestream.js', 'livestream.js');
 STATIC.set('/w1-studio.ico', 'w1-studio.ico');
@@ -802,6 +803,20 @@ async function handle(req, res) {
   }
 
   const [api, a, b, c] = parts;
+  if (url.pathname === '/api/music-beats' && M === 'POST') {
+    if(req.headers.origin !== 'http://' + req.headers.host) throw new HttpError(403,'Open Studio directly.');
+    const {file}=await readBody(req);
+    const target=authorizedPath(file);
+    if(!/\.(mp3|wav|m4a|flac|aac|ogg|opus)$/i.test(target)) throw new HttpError(400,'Chọn file nhạc.');
+    const data=await require('./music-beats.cjs').beats(cfg,target);
+    return send(res,data.error?422:200,data);
+  }
+  if (api === 'api' && a === 'waveform' && b && !c && M === 'GET') {
+    const p=safeProject(b);
+    const {edit}=readEdit(p.editPath);
+    validateEditPaths(edit,p);
+    return send(res,200,await require('./waveform.cjs').waveform(cfg.ffmpeg,edit.source));
+  }
   if (api === 'api' && a === 'daily-news') return dailyNews(req,res,parts.slice(2),url);
   if (api !== 'api' || parts.length > 4) throw new HttpError(404, 'Not found.');
   if (a === 'health' && !b && M === 'GET') return send(res, 200, getHealth());
@@ -935,7 +950,7 @@ async function handle(req, res) {
       if (!item.isFile() || !AUDIO_EXT.has(path.extname(item.name).toLowerCase())) continue;
       try {
         const file = authorizedPath(path.join(BGM_DIR, item.name), [BGM_DIR]);
-        bgm.push({ name: item.name, path: file.replace(/\\/g, '/'), sizeMb: mb(fs.statSync(file).size) });
+        bgm.push({ name: item.name, mtime: fs.statSync(file).mtimeMs, path: file.replace(/\\/g, '/'), sizeMb: mb(fs.statSync(file).size) });
       } catch {}
     }
     bgm.sort((x, y) => x.name.localeCompare(y.name));

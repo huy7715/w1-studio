@@ -245,7 +245,7 @@ function updateSaveState() {
 
 function renderProject() {
   const e = S.edit, f = S.data.files;
-  const tabs = [['clips', 'Clips'], ['text', 'Text & voice'], ['publish', 'Cover & YouTube'], ['make', 'Preview & make video'], ['history', 'History']];
+  const tabs = [['clips', 'Clips'], ['text', 'Text & voice'], ['publish', 'Cover & YouTube'], ['make', 'Preview & make video'], ['history', 'History'], ['timeline', 'Timeline']];
   const land = isLandscape(e);
   $('#main').innerHTML = `
     <div class="phead">
@@ -291,7 +291,7 @@ function renderProject() {
     };
     $('#keepExample').onclick = () => { delete e._status; markDirty(); renderProject(); };
   }
-  ({ clips: tabClips, text: tabText, publish: tabPublish, make: tabMake, history: tabHistory })[S.tab]();
+  ({ clips: tabClips, text: tabText, publish: tabPublish, make: tabMake, history: tabHistory, timeline: tabTimeline })[S.tab]();
   updateSaveState(); renderProblems();
 }
 
@@ -792,6 +792,7 @@ function tabText() {
           </div>
           <div id="bgmPreviewWrap" class="${bgmFile ? '' : 'hidden'}" style="margin-bottom:10px">
             <audio id="bgmAudio" controls preload="none" style="width:100%;height:34px" src="${bgmFile ? media(bgmFile) : ''}"></audio>
+            <div id="bgmSync"></div>
           </div>
           <div class="add-row">
             <button class="btn small ghost" id="openBgm">Open BGM folder</button>
@@ -1031,7 +1032,9 @@ function tabText() {
     }
     markDirty();
   };
-  $('#bgmSel').onchange = updateBgm;
+  const syncMusic = () => W1Music.mount($('#bgmSync'), $('#bgmSel').value, $('#bgmAudio'));
+  syncMusic();
+  $('#bgmSel').onchange = () => { updateBgm(); syncMusic(); };
   $('#bgmVol').oninput = updateBgm;
   $('#openBgm').onclick = () => api('POST', '/api/open', { path: S.status.bgmDir }).catch((err) => toast(err.message, 'err'));
   $('#refreshBgm').onclick = async () => { try { await loadStatus(); renderProject(); toast('BGM list refreshed', 'ok'); } catch (err) { toast(err.message, 'err'); } };
@@ -1565,7 +1568,16 @@ window.addEventListener('DOMContentLoaded', async () => {
     if (mod && k === 's') { ev.preventDefault(); if (S.dirty) save(); return; }
     if (mod && !typing && k === 'z' && !ev.shiftKey) { ev.preventDefault(); doUndo(); return; }
     if (mod && !typing && (k === 'y' || (k === 'z' && ev.shiftKey))) { ev.preventDefault(); doRedo(); return; }
+    if (S.tab==='timeline' && mod && !typing && ['c','v'].includes(k) && !document.querySelector('dialog[open]')) {
+      ev.preventDefault(); $(k==='c'?'#tlCopy':'#tlPaste')?.click(); return;
+    }
     if (typing || mod || ev.altKey || !S.name) return;
+    if (S.tab==='timeline' && !document.querySelector('dialog[open]')) {
+      if (k==='s') $('#tlSplit')?.click();
+      if (ev.code==='Space') {ev.preventDefault();$('#tlPlay')?.click();}
+      if (k==='delete') $('#tlDelete')?.click();
+      return;
+    }
     if (S.tab === 'clips') {
       const v = $('#srcVideo');
       if (!v) return;

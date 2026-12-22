@@ -1,0 +1,50 @@
+#tl .tools{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:9px 0}
+#tl{--a:#6ff2c4;--ink:#0a151c;min-width:0;padding:15px}
+#tl .top{display:grid;grid-template-columns:1fr 1fr;gap:18px;align-items:center}
+#tl .viewer{display:grid;place-items:center;background:#070e14;border-radius:10px;height:clamp(210px,33vh,400px);overflow:hidden}
+#tl .screen{height:100%;position:relative;max-width:100%;overflow:hidden;container-type:inline-size;background:black}
+#tl video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none}
+#tl .caption{position:absolute;transform:translate(-50%,-50%);line-height:1.1;font-weight:900;text-align:center;cursor:move;text-shadow:0 2px 4px black;touch-action:none;white-space:pre-wrap;overflow-wrap:anywhere;max-width:94%;width:max-content;text-transform:uppercase}
+#tl .caption.sel{outline:1px dashed var(--a);outline-offset:3px}
+#tl .tools input,#tl .tools select{width:auto;max-width:100%;min-width:0;flex:1}
+#tl .tools label{margin:0;font-size:12px}
+#tl .tools input[type=range]{padding:0}
+#tl .tools .btn{font-size:13px;padding:7px 10px}
+#tl output{color:var(--a);font:600 14px Consolas}
+#tl .scroll{overflow-x:auto;background:#09151e;border-radius:8px}
+#tl .tracks{position:relative;min-width:100%;padding:0 0 7px;user-select:none;touch-action:pan-y}
+#tl .lane{position:relative;margin:3px 0;background:#132533;height:30px;cursor:crosshair}
+#tl .lane[data-lane=clips]{height:47px}
+#tl .block{position:absolute;height:100%;display:flex;align-items:center;gap:4px;overflow:hidden;border:1px solid #0d2029;border-radius:6px;background:#6edbbb;color:#0a1620;font:600 12px "Segoe UI";cursor:grab;padding:0;touch-action:none;min-width:3px}
+#tl .block.sel{outline:2px solid #fff;outline-offset:-2px;z-index:2}
+#tl .block span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;pointer-events:none;padding:0 4px}
+#tl .block i{width:9px;flex-shrink:0;align-self:stretch;cursor:ew-resize;background:#0003;border-inline:1px solid #ffffff42}
+#tl [data-lane=headlines] .block{background:#ffd180}
+#tl [data-lane=overlays] .block{background:#c4acff}
+#tl [data-lane=sfx] .block{background:#fc9c9c}
+#tl [data-lane=voice] .block{background:#84c6ff}
+#tl [data-lane=music] .block{background:#82aba9;cursor:default}
+#tl .ruler{height:22px;position:relative;color:#b8cbd7;font:11px Consolas;cursor:crosshair;overflow:hidden}
+#tl .ruler span{position:absolute;white-space:nowrap;border-left:1px solid #647899;padding-left:4px;pointer-events:none}
+#tl .needle{position:absolute;top:0;bottom:0;width:2px;background:#ff645e;z-index:4;pointer-events:none}
+#tl .needle:before{content:'';position:absolute;left:-4px;border-top:8px solid #ff645e;border-inline:5px solid transparent}
+#tl canvas{width:100%;height:38px;display:block;cursor:crosshair}
+#tl .workspace{display:grid;grid-template-columns:68px minmax(0,1fr);gap:6px}
+#tl .legend{font-size:11px;color:#a9c1ce;padding-top:22px}
+#tl .legend div{display:flex;align-items:center;margin:3px 0}
+#tl .inspector{min-width:0}
+#tl .inspector h3{font-size:15px;margin:0}
+@media(max-width:890px){#tl .top{grid-template-columns:1fr}#tl .viewer{height:230px}}
+#tl .tools [draggable=true]{cursor:grab}
+#tl .tools select{max-width:270px}
+.musicSync{margin:8px 0}
+.musicSync canvas,.musicSync audio{display:block;width:100%;height:38px;margin:6px 0}
+.musicSync canvas{background:#142332;border-radius:6px;cursor:crosshair}
+.musicSync .marks{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px}
+.musicSync .marks span{display:inline-flex;align-items:center;gap:2px}
+.musicSync .marks button:first-child{color:#ffd17b;background:#312b24}
+#tl .musicPoint{position:absolute;top:0;height:100%;width:12px;padding:0;border:0;border-radius:0;transform:translateX(-50%);background:linear-gradient(90deg,transparent 4px,#ffbf37 4px 8px,transparent 8px);cursor:pointer;z-index:2}
+#tl .musicPoint:hover{background:#ffd97a}
+.musicSync .beatTools:not([hidden]){display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:8px 0}
+.musicSync .beatTools select{width:auto;max-width:170px}
+.musicSync .beatTools output{font-variant-numeric:tabular-nums}

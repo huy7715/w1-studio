@@ -1,5 +1,19 @@
 # YouTube Shorts Studio
 
+[Hướng dẫn tiếng Việt Rev 1.3](docs/W1-UM-VI-Rev1.3.pdf) · Timeline ở trang 14, cắt theo nhạc ở trang 17. Tài liệu mô tả cả bản dùng thử trên máy. Một số tính năng khác trong bản dùng thử có thể chưa có trên nhánh này.
+
+### Bắt nhịp AI
+
+Chọn nhạc rồi bấm **Bắt nhịp AI** để chạy cả bộ dò cao trào và Beat This! trên CPU. Chọn phách đầu ô, tất cả nhịp, hoặc nhịp mạnh (nhóm 25% có tín hiệu onset cao nhất theo Librosa). Với nhạc trap mà BPM đo được bằng nửa tốc độ mong muốn, dùng **Nhịp ×2** để thêm mốc giữa hai phách. Đây là mốc nội suy, không thay đổi số BPM gốc hay dữ liệu AI trong JSON. Bấm vạch màu trên Timeline để tua, bấm **Nghe mốc** để nghe thử. Vạch vàng là cao trào. Nhạc dài 1 giây đến 10 phút được hỗ trợ ở chế độ AI.
+
+Máy hiện tại dùng tools/w1-music/Scripts/python.exe (Python 3.12) với beat-this 1.1.0, rotary-embedding-torch 0.9.2 và w1.pth trỏ đến site-packages của w1-ai/env (torch 2.8, torchaudio, einops) và tools/python (librosa, soxr). Model final0 nằm tại tools/w1-music/cache/torch/hub/checkpoints/beat_this-final0.ckpt. Tất cả đường dẫn tools tính từ root trong studio.config.json. Nếu chuyển máy cần cập nhật w1.pth. Server lưu tối đa 24 kết quả trong RAM theo đường dẫn, kích thước và giờ sửa file.
+
+### Tìm cao trào nhạc nền
+
+Trong **Timeline** hoặc **Text & voice → Background music**, chọn bài rồi bấm **Tìm cao trào**. Bấm ▶ để nghe từ 2 giây trước tới khoảng 3 giây sau mốc. Bộ phân tích chạy trong trình duyệt và xếp hạng tối đa 8 lần năng lượng tăng rõ. Nhạc có cường độ đều có thể không có mốc.
+
+Trên Timeline, chọn **Đến mốc** hoặc bấm vạch vàng ở thanh Nhạc, sau đó dùng **Tách** nếu muốn cắt clip tại vạch phát. Các vạch vàng lặp theo thời lượng bài nhạc. **Tải mốc JSON** lưu thời gian theo giây từ đầu bản nhạc gốc. Kết quả tạm dùng chung giữa hai tab và mất khi tải lại trang. Phân tích và tua không tự cắt hay lưu project.
+
 W1 Studio (`.\yt.ps1 ui`) and the CLI share each project's `edit.json`. Build via `.\yt.ps1 build <slug> -Remotion` for the Remotion + GSAP segmented renderer and PhotoCraft cover. The default build also supports the FilmCraft workflow.
 
 ### Free OpenRouter script suggestions in W1 Studio
